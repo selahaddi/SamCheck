@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 
 $RepoUrl = 'https://github.com/selahaddi/SamCheck.git'
 $ZipUrl = 'https://github.com/selahaddi/SamCheck/archive/refs/heads/main.zip'
@@ -95,7 +95,7 @@ if (Get-Command git.exe -ErrorAction SilentlyContinue) {
         Push-Location $AppDir
         try {
             $oldRev = (& git.exe rev-parse HEAD)
-            & git.exe pull --ff-only origin main 2>$null | Out-Null
+            & git.exe pull --ff-only origin main --quiet | Out-Null
             $newRev = (& git.exe rev-parse HEAD)
         } finally {
             Pop-Location
