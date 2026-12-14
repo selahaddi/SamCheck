@@ -744,3 +744,17 @@ describe('automatic checklist verdicts from APK measurements', () => {
     expect(resolveApkVerdictForItem('earpiece-speaker', t)).toBe(false);
   });
 });
+
+describe('keeping telemetry when SamCheck restarts mid-inspection', () => {
+  it('keeps recent results of the same phone and drops old or foreign ones', async () => {
+    const { isRecentTelemetryOfDevice } = await import('../../electron/adbService');
+    const now = Date.UTC(2026, 11, 14, 16, 0, 0);
+    const file = (serial: string, ageMs: number) =>
+      JSON.stringify({ deviceSerial: serial, updatedAtMs: now - ageMs });
+    expect(isRecentTelemetryOfDevice(file('ABC', 10 * 60 * 1000), 'ABC', now)).toBe(true);
+    expect(isRecentTelemetryOfDevice(file('ABC', 3 * 60 * 60 * 1000), 'ABC', now)).toBe(false);
+    expect(isRecentTelemetryOfDevice(file('XYZ', 60 * 1000), 'ABC', now)).toBe(false);
+    expect(isRecentTelemetryOfDevice('', 'ABC', now)).toBe(false);
+    expect(isRecentTelemetryOfDevice('{bozuk', 'ABC', now)).toBe(false);
+  });
+});

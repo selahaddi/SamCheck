@@ -2139,14 +2139,24 @@ public class MainActivity extends Activity implements SensorEventListener {
             }
         } catch (Exception ignored) {
         }
-        for (int t = seconds * 4; t > 0; t--) {
+        int t = seconds * 4;
+        int pausedTicks = 0;
+        while (t > 0) {
             if (cond.met()) {
                 updateStressProgress(progress, "✓ Algılandı");
                 Thread.sleep(500);
                 return true;
             }
+            if (!running) {
+                // another screen (e.g. Samsung's USB dialog) is on top: the user cannot see the
+                // prompt, so the countdown waits (at most 60 s) instead of silently timing out
+                if (++pausedTicks > 240) break;
+                Thread.sleep(250);
+                continue;
+            }
             if (t % 4 == 0) updateStressProgress(progress, String.format(Locale.US, promptFormat, t / 4));
             Thread.sleep(250);
+            t--;
         }
         return cond.met();
     }
@@ -2156,31 +2166,31 @@ public class MainActivity extends Activity implements SensorEventListener {
      * detects it with its own sensors. A timeout leaves the item for a manual check (never "faulty").
      */
     private void runGuidedInteractiveStage() throws InterruptedException {
-        waitForGuidedAction(() -> volumeUpPressed, 12, 95,
-                "7/7 • Yan taraftaki SES AÇMA (+) tuşuna bir kez basın (%d sn)");
-        waitForGuidedAction(() -> volumeDownPressed, 12, 95,
-                "7/7 • Şimdi SES KISMA (−) tuşuna bir kez basın (%d sn)");
+        waitForGuidedAction(() -> volumeUpPressed, 12, 67,
+                "6/7 • Yan taraftaki SES AÇMA (+) tuşuna bir kez basın (%d sn)");
+        waitForGuidedAction(() -> volumeDownPressed, 12, 67,
+                "6/7 • Şimdi SES KISMA (−) tuşuna bir kez basın (%d sn)");
         if (volumeUpPressed && volumeDownPressed && Boolean.TRUE.equals(vibrationAutoVerified)
                 && keysVibVerdict == null) {
             keysVibVerdict = true;
         }
         if (hasProximity) {
-            waitForGuidedAction(() -> proximityPassed, 12, 96,
-                    "7/7 • Elinizi ekranın ÜST kısmına (ön kameraya) yaklaştırın, 1 sn sonra çekin (%d sn)");
+            waitForGuidedAction(() -> proximityPassed, 12, 68,
+                    "6/7 • Elinizi ekranın ÜST kısmına (ön kameraya) yaklaştırın, 1 sn sonra çekin (%d sn)");
         }
         if (hasLight) {
-            waitForGuidedAction(() -> lightPassed, 10, 96,
-                    "7/7 • Ekranın üst kısmını avucunuzla tamamen KAPATIN, sonra açın (%d sn)");
+            waitForGuidedAction(() -> lightPassed, 10, 68,
+                    "6/7 • Ekranın üst kısmını avucunuzla tamamen KAPATIN, sonra açın (%d sn)");
         }
         if (hasGyro) {
-            waitForGuidedAction(() -> gyroPassed, 10, 97,
-                    "7/7 • Telefonu elinize alıp hafifçe sağa-sola ÇEVİRİN (%d sn)");
+            waitForGuidedAction(() -> gyroPassed, 10, 69,
+                    "6/7 • Telefonu elinize alıp hafifçe sağa-sola ÇEVİRİN (%d sn)");
         }
         if (hasBarometer && !barometerSealAutoPassed) {
             mainHandler.post(this::resetBarometerBaseline);
             Thread.sleep(500);
-            waitForGuidedAction(() -> barometerSealAutoPassed, 12, 98,
-                    "7/7 • Ekranı ve arka kapağı iki parmakla 2-3 sn hafifçe SIKIN (%d sn)");
+            waitForGuidedAction(() -> barometerSealAutoPassed, 12, 69,
+                    "6/7 • Ekranı ve arka kapağı iki parmakla 2-3 sn hafifçe SIKIN (%d sn)");
         }
         guidedStageDone = true;
     }
@@ -2332,14 +2342,18 @@ public class MainActivity extends Activity implements SensorEventListener {
                 updateStressProgress(66, "5/7 • 32 MB Depolama (UFS/NAND) hız ve bütünlük testi...");
                 runAutoStorageBenchStage();
 
-                // 6. 10-second Max Load CPU + 100% Brightness + Torch + Voltage Sag
+                // 6. Guided checks (cable still plugged in: the USB dialog Samsung shows on re-plug
+                //    can not cover the prompts): the phone asks for one action and detects it itself
+                runGuidedInteractiveStage();
+
+                // 7. 10-second Max Load CPU + 100% Brightness + Torch + Voltage Sag
                 // While on USB the charger props the voltage up and hides a weak battery:
                 // ask the user to unplug for up to 30 s (results are kept and sync after re-plug).
                 int[] plugSnap = readBatterySnapshot();
                 if (plugSnap[3] == 1) {
                     for (int w = 30; w > 0 && readBatterySnapshot()[3] == 1; w--) {
                         updateStressProgress(70, String.format(Locale.US,
-                                "6/7 • ADIM 1: USB kablosunu ŞİMDİ ÇIKARIN (%d sn). Telefon \"TAKIN\" diyene kadar çıkarılmış bırakın (yaklaşık 20 sn). Çıkarmazsanız test şarjdayken yapılır.", w));
+                                "7/7 • ADIM 1: USB kablosunu ŞİMDİ ÇIKARIN (%d sn). Telefon \"TAKIN\" diyene kadar çıkarılmış bırakın (yaklaşık 20 sn). Çıkarmazsanız test şarjdayken yapılır.", w));
                         Thread.sleep(1000);
                     }
                 }
@@ -2417,10 +2431,10 @@ public class MainActivity extends Activity implements SensorEventListener {
                     updateStressProgress(72 + ((sec + 1) * 20) / loadSecs,
                             Boolean.TRUE.equals(stressOnBattery)
                                     ? String.format(Locale.US,
-                                    "6/7 • ADIM 2: Kablo ÇIKARILMIŞ kalsın — pil yük altında ölçülüyor, %d sn kaldı (Δ%d mV, %.1f °C)",
+                                    "7/7 • ADIM 2: Kablo ÇIKARILMIŞ kalsın — pil yük altında ölçülüyor, %d sn kaldı (Δ%d mV, %.1f °C)",
                                     loadSecs - sec - 1, stressVoltSagMv, stressPeakTempC)
                                     : String.format(Locale.US,
-                                    "6/7 • Tam Yük CPU + Flaş + Ekran (%d/%d sn) — Δ%d mV, %.1f °C",
+                                    "7/7 • Tam Yük CPU + Flaş + Ekran (%d/%d sn) — Δ%d mV, %.1f °C",
                                     sec + 1, loadSecs, stressVoltSagMv, stressPeakTempC));
                 }
                 keepBurning.set(false);
@@ -2463,7 +2477,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                             break;
                         }
                         updateStressProgress(98, String.format(Locale.US,
-                                "6/7 • ADIM 3: Ölçüm bitti — USB kablosunu ŞİMDİ TEKRAR TAKIN (%d sn)", w));
+                                "7/7 • ADIM 3: Ölçüm bitti — USB kablosunu ŞİMDİ TEKRAR TAKIN (%d sn)", w));
                         Thread.sleep(1000);
                     }
                     updateStressProgress(99, replugged
@@ -2472,8 +2486,6 @@ public class MainActivity extends Activity implements SensorEventListener {
                     if (replugged) Thread.sleep(1500);
                 }
 
-                // 7. Guided checks: the phone asks for one simple action and detects it itself
-                runGuidedInteractiveStage();
             } catch (Exception ignored) {
             } finally {
                 mainHandler.post(() -> {
@@ -2699,12 +2711,12 @@ public class MainActivity extends Activity implements SensorEventListener {
                 "#000000", "#FFFFFF", "#1A1A1A", "#FF0000", "#00FF00", "#0000FF"
         };
         private final String[] titles = {
-                "1/7 • SAF SİYAH — Yan Sanayi LCD Arka Işık Kontrolü",
-                "2/7 • SAF BEYAZ (%100) — AMOLED Hayalet / Durum Çubuğu Yanığı",
-                "3/7 • %10 KOYU GRİ — Kopya OLED Yeşillenme & Revize Toz İzi",
-                "4/7 • SAF KIRMIZI — Ölü / Takılı Piksel Kontrolü",
-                "5/7 • SAF YEŞİL — Homojenlik Kontrolü",
-                "6/7 • SAF MAVİ — Mavi AMOLED Yıpranma Kontrolü"
+                "1/6 • SAF SİYAH — Yan Sanayi LCD Arka Işık Kontrolü",
+                "2/6 • SAF BEYAZ (%100) — AMOLED Hayalet / Durum Çubuğu Yanığı",
+                "3/6 • %10 KOYU GRİ — Kopya OLED Yeşillenme & Revize Toz İzi",
+                "4/6 • SAF KIRMIZI — Ölü / Takılı Piksel Kontrolü",
+                "5/6 • SAF YEŞİL — Homojenlik Kontrolü",
+                "6/6 • SAF MAVİ — Mavi AMOLED Yıpranma Kontrolü"
         };
         private final String[] hints = {
                 "Karanlıkta kenarlardan gri ışık sızıyorsa YAN SANAYİ LCD ekrandır! Orijinal AMOLED zifiri siyah kalır. Sonraki renk için boş alana dokunun.",

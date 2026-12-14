@@ -48,7 +48,7 @@ const execFileAsync = promisify(execFile);
 
 export const COMPANION_PACKAGE = 'com.samcheck.companion';
 export const COMPANION_ACTIVITY = 'com.samcheck.companion/.MainActivity';
-export const COMPANION_REQUIRED_VERSION = 9;
+export const COMPANION_REQUIRED_VERSION = 10;
 const TELEMETRY_DEVICE_PATH =
   '/sdcard/Android/data/com.samcheck.companion/files/samcheck_telemetry.json';
 
@@ -925,6 +925,26 @@ async function getInstalledCompanionVersion(serial: string): Promise<number> {
  * Dual-channel telemetry pull: reads app-external JSON file directly over ADB and merges with HTTP collector.
  * Guarantees 100% live feedback even if USB HTTP reverse tunnel is interrupted.
  */
+export const TELEMETRY_KEEP_MS = 2 * 60 * 60 * 1000;
+
+/** True when the telemetry file was written by the APK for this serial within the last 2 hours. */
+export function isRecentTelemetryOfDevice(raw: string, serial: string, nowMs: number): boolean {
+  const text = (raw || '').trim();
+  if (!text.startsWith('{')) return false;
+  try {
+    const p = JSON.parse(text) as { deviceSerial?: unknown; updatedAtMs?: unknown };
+    const ts = Number(p.updatedAtMs);
+    return (
+      p.deviceSerial === serial &&
+      Number.isFinite(ts) &&
+      ts <= nowMs + 5 * 60 * 1000 &&
+      nowMs - ts <= TELEMETRY_KEEP_MS
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function pullLatestTelemetryFromDevice(serial: string): Promise<CompanionApkTelemetry | null> {
   const rawFile = await runAdbSafe(
     ['-s', serial, 'shell', `cat ${TELEMETRY_DEVICE_PATH} 2>/dev/null || true`],
@@ -1081,11 +1101,22 @@ async function pollConnectedSamsungDeviceInternal(
     cachedCompanionInstalled = false;
   }
 
-  // First time seeing this phone in this session: remove any leftover telemetry from previous days/sellers
+  // First time seeing this phone in this session: results of THIS phone from the last 2 hours are
+  // kept (SamCheck was restarted mid-inspection); anything older or from another serial is a
+  // leftover from an earlier day / seller and is deleted.
   if (!initializedSessionSerials.has(adbSerial)) {
     initializedSessionSerials.add(adbSerial);
     resetApkTelemetry();
-    await runAdbSafe(['-s', adbSerial, 'shell', `rm -f ${TELEMETRY_DEVICE_PATH} || true`], '', 3000);
+    const leftover = await runAdbSafe(
+      ['-s', adbSerial, 'shell', `cat ${TELEMETRY_DEVICE_PATH} 2>/dev/null || true`],
+      '',
+      3500
+    );
+    if (isRecentTelemetryOfDevice(leftover, adbSerial, Date.now())) {
+      ingestApkTelemetryPayload(leftover.trim(), adbSerial);
+    } else {
+      await runAdbSafe(['-s', adbSerial, 'shell', `rm -f ${TELEMETRY_DEVICE_PATH} || true`], '', 3000);
+    }
   }
 
   // Establish USB reverse tunnel once per connected serial (not on every 1.5s poll!)
