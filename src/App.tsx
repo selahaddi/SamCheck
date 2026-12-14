@@ -19,6 +19,7 @@ import {
   ChecklistStatus,
   CompanionApkTelemetry,
   DeviceInspectionReport,
+  PackageScanResult,
   PhysicalCheckItem,
   SavedInspectionHistoryEntry,
   SidebarTabId,
@@ -26,7 +27,7 @@ import {
 import { createDemoReport, DEMO_SCENARIOS } from './shared/demoDevices';
 import { DEFAULT_PHYSICAL_CHECKS } from './shared/physicalChecklistData';
 import { recomputeReportWithPhysicalChecks } from './shared/riskEngine';
-import { openIntegratedEdevletWindow, pollSamsungDevice } from './lib/bridge';
+import { openIntegratedEdevletWindow, pollSamsungDevice, scanPhonePackages } from './lib/bridge';
 import { ConnectionGuide } from './components/ConnectionGuide';
 import { Dashboard } from './components/Dashboard';
 import { VerificationReportView } from './components/VerificationReportView';
@@ -38,6 +39,14 @@ import { ReportModal } from './components/ReportModal';
 import { ReportSheet } from './components/ReportSheet';
 
 const HISTORY_STORAGE_KEY = 'samcheck_inspection_history_v1';
+const noop = () => {};
+
+/** Last data seen from the USB phone, kept on screen while the cable is briefly unplugged / phone reboots. */
+interface UsbSnapshot {
+  report: DeviceInspectionReport;
+  apkTelemetry: CompanionApkTelemetry | null;
+  adbSerial: string;
+}
 const MAX_HISTORY_ITEMS = 30;
 
 function loadHistoryFromStorage(): SavedInspectionHistoryEntry[] {
@@ -111,6 +120,9 @@ export const App: React.FC = () => {
   const [imei2, setImei2] = useState('');
   const [btkStatus, setBtkStatus] = useState<BtkVerificationStatus>('unchecked');
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [usbSnapshot, setUsbSnapshot] = useState<UsbSnapshot | null>(null);
+  const [pkgResult, setPkgResult] = useState<PackageScanResult | null>(null);
+  const [pkgBusy, setPkgBusy] = useState(false);
 
   // Inspection History
   const [historyEntries, setHistoryEntries] = useState<SavedInspectionHistoryEntry[]>(() =>
@@ -138,6 +150,18 @@ export const App: React.FC = () => {
     manualOverrideIdsRef.current = new Set();
     lastAppliedApkVerdictsRef.current = {};
     setJustSavedHistory(false);
+    setUsbSnapshot(null);
+    setPkgResult(null);
+  }, []);
+
+  const handleScanPackages = useCallback(async () => {
+    setPkgBusy(true);
+    try {
+      const res = await scanPhonePackages();
+      setPkgResult(res);
+    } finally {
+      setPkgBusy(false);
+    }
   }, []);
 
   const runPoll = useCallback(
@@ -167,7 +191,22 @@ export const App: React.FC = () => {
             manualOverrideIdsRef.current = new Set();
             lastAppliedApkVerdictsRef.current = {};
             setJustSavedHistory(false);
+            setPkgResult(null);
+            // Automatic root/hook-tool scan for every new inspection (no click needed)
+            void handleScanPackages();
+          } else if (next.report.identity.imei1) {
+            // IMEI may only become readable on a later poll: fill it in if the field is still empty
+            const devImei1 = next.report.identity.imei1;
+            const devImei2 = next.report.identity.imei2 || '';
+            setImei1((prev) => prev || devImei1);
+            setImei2((prev) => prev || devImei2);
           }
+
+          setUsbSnapshot({
+            report: next.report,
+            apkTelemetry: next.apkTelemetry ?? null,
+            adbSerial: next.adbSerial || next.report.identity.serialNumber,
+          });
 
           // Sync APK telemetry verdicts WITHOUT clobbering user's manual desktop clicks!
           const tele = next.apkTelemetry;
@@ -197,18 +236,17 @@ export const App: React.FC = () => {
               })
             );
           }
-        } else if (next.status === 'disconnected') {
-          if (activeContextKeyRef.current?.startsWith('usb:')) {
-            activeContextKeyRef.current = null;
-            resetLocalInspectionState();
-          }
         }
+        // NOTE: a 'disconnected' / 'connecting' state no longer wipes the inspection.
+        // A loose cable or a reboot from the Toolbox must not erase tests, IMEI, notes and the
+        // e-Devlet result. The state is reset only when a DIFFERENT phone connects, a demo is
+        // chosen, or the user starts a new inspection from the sidebar logo.
       } finally {
         inFlightPollRef.current = false;
         setIsPolling(false);
       }
     },
-    [resetLocalInspectionState]
+    [handleScanPackages]
   );
 
   // Non-overlapping recursive polling loop
@@ -268,10 +306,35 @@ export const App: React.FC = () => {
     lastAppliedApkVerdictsRef.current = {};
   };
 
-  const baseLiveReport: DeviceInspectionReport | null =
-    adbState.status === 'connected' && adbState.report ? adbState.report : demoReport;
+  const isUsbConnected = adbState.status === 'connected' && Boolean(adbState.report);
+  // Phone temporarily gone (cable / reboot): keep showing the last USB data instead of losing it
+  const isUsbDetached =
+    !isUsbConnected && !demoReport && usbSnapshot !== null &&
+    Boolean(activeContextKeyRef.current?.startsWith('usb:'));
 
-  const liveApkTelemetry = adbState.status === 'connected' ? adbState.apkTelemetry ?? null : null;
+  const baseLiveReport: DeviceInspectionReport | null = isUsbConnected
+    ? adbState.report!
+    : isUsbDetached
+    ? usbSnapshot!.report
+    : demoReport;
+
+  const liveApkTelemetry = isUsbConnected
+    ? adbState.apkTelemetry ?? null
+    : isUsbDetached
+    ? usbSnapshot!.apkTelemetry
+    : null;
+
+  // Installed-app scan only counts for the phone it was run on
+  const activeSerialForScan = isUsbConnected
+    ? adbState.adbSerial
+    : isUsbDetached
+    ? usbSnapshot!.adbSerial
+    : undefined;
+  const livePkgResult =
+    pkgResult && pkgResult.ok && (!pkgResult.serial || pkgResult.serial === activeSerialForScan)
+      ? pkgResult
+      : null;
+
 
   // LIVE-recompute score, verdict & findings whenever physical checks, APK telemetry, or BTK status changes!
   const effectiveLiveReport = useMemo(() => {
@@ -280,9 +343,10 @@ export const App: React.FC = () => {
       baseLiveReport,
       physicalChecks,
       liveApkTelemetry,
-      btkStatus
+      btkStatus,
+      livePkgResult ? livePkgResult.suspiciousApps : undefined
     );
-  }, [baseLiveReport, physicalChecks, liveApkTelemetry, btkStatus]);
+  }, [baseLiveReport, physicalChecks, liveApkTelemetry, btkStatus, livePkgResult]);
 
   const isHistoryView = activeHistoryEntry !== null;
   const activeReport: DeviceInspectionReport | null = isHistoryView
@@ -302,6 +366,14 @@ export const App: React.FC = () => {
     !isHistoryView && adbState.status === 'connected'
       ? Boolean(adbState.companionInstalled)
       : false;
+
+  // Archived reports are read-only: edits must never leak into the live inspection
+  const onUpdateImei1 = isHistoryView ? noop : setImei1;
+  const onUpdateImei2 = isHistoryView ? noop : setImei2;
+  const onUpdateBtkStatus = isHistoryView ? noop : setBtkStatus;
+  const onUpdateExpertNote = isHistoryView ? noop : setExpertNote;
+  const onUpdateCheckStatus = isHistoryView ? noop : handleUpdateCheckStatus;
+  const onResetChecks = isHistoryView ? noop : handleResetChecks;
 
   const handleSaveToHistory = () => {
     if (!effectiveLiveReport) return;
@@ -339,7 +411,9 @@ export const App: React.FC = () => {
   };
 
   const connectedDevices = adbState.availableDevices || [];
-  const hasDeviceContext = Boolean(activeReport && (isHistoryView || adbState.status !== 'unauthorized'));
+  const hasDeviceContext = Boolean(
+    activeReport && (isHistoryView || isUsbDetached || adbState.status !== 'unauthorized')
+  );
   const criticalCount = activeReport
     ? activeReport.findings.filter((f) => f.severity === 'critical').length
     : 0;
@@ -415,6 +489,15 @@ export const App: React.FC = () => {
         </div>
       );
     }
+    if (isUsbDetached && !isHistoryView) {
+      return (
+        <div className="conn-badge conn-unauthorized">
+          <span className="pulse-dot dot-amber" />
+          <Cable size={14} />
+          <span>Bağlantı Koptu — Son Veriler Korunuyor</span>
+        </div>
+      );
+    }
     if (isHistoryView) {
       return (
         <div className="conn-badge conn-demo">
@@ -457,7 +540,7 @@ export const App: React.FC = () => {
               <span className="brand-name">
                 SamCheck <em className="pro-badge">PRO</em>
               </span>
-              <span className="brand-tagline">Samsung Ekspertiz v3.0</span>
+              <span className="brand-tagline">Samsung Ekspertiz v3.1</span>
             </div>
           </div>
 
@@ -632,9 +715,9 @@ export const App: React.FC = () => {
                 hasBarometer={activeReport.displayHardware.hasBarometer}
                 companionInstalled={companionInstalled}
                 apkTelemetry={activeApkTelemetry}
-                onUpdateStatus={handleUpdateCheckStatus}
-                onUpdateNote={setExpertNote}
-                onReset={handleResetChecks}
+                onUpdateStatus={onUpdateCheckStatus}
+                onUpdateNote={onUpdateExpertNote}
+                onReset={onResetChecks}
                 onRefreshDevice={() => runPoll(true)}
               />
             ) : activeTab === 'toolbox' ? (
@@ -643,9 +726,13 @@ export const App: React.FC = () => {
                 imei1={activeImei1}
                 imei2={activeImei2}
                 btkStatus={activeBtkStatus}
-                onUpdateImei1={setImei1}
-                onUpdateImei2={setImei2}
-                onUpdateBtkStatus={setBtkStatus}
+                onUpdateImei1={onUpdateImei1}
+                onUpdateImei2={onUpdateImei2}
+                onUpdateBtkStatus={onUpdateBtkStatus}
+                pkgResult={isHistoryView ? null : pkgResult}
+                pkgBusy={pkgBusy}
+                onScanPackages={handleScanPackages}
+                readOnly={isHistoryView}
               />
             ) : (
               <Dashboard
@@ -663,15 +750,15 @@ export const App: React.FC = () => {
                 imei1={activeImei1}
                 imei2={activeImei2}
                 btkStatus={activeBtkStatus}
-                onUpdateImei1={setImei1}
-                onUpdateImei2={setImei2}
-                onUpdateBtkStatus={setBtkStatus}
+                onUpdateImei1={onUpdateImei1}
+                onUpdateImei2={onUpdateImei2}
+                onUpdateBtkStatus={onUpdateBtkStatus}
                 onNavigateTab={setActiveTab}
                 physicalChecks={activePhysicalChecks}
                 expertNote={activeExpertNote}
-                onUpdateCheckStatus={handleUpdateCheckStatus}
-                onUpdateExpertNote={setExpertNote}
-                onResetChecks={handleResetChecks}
+                onUpdateCheckStatus={onUpdateCheckStatus}
+                onUpdateExpertNote={onUpdateExpertNote}
+                onResetChecks={onResetChecks}
               />
             )}
           </main>

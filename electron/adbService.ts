@@ -35,13 +35,14 @@ import {
   ingestApkTelemetryPayload,
   resetApkTelemetry,
   setActiveTelemetrySerial,
+  TELEMETRY_SESSION_TOKEN,
 } from './phoneTestServer';
 
 const execFileAsync = promisify(execFile);
 
 export const COMPANION_PACKAGE = 'com.samcheck.companion';
 export const COMPANION_ACTIVITY = 'com.samcheck.companion/.MainActivity';
-export const COMPANION_REQUIRED_VERSION = 4;
+export const COMPANION_REQUIRED_VERSION = 5;
 const TELEMETRY_DEVICE_PATH =
   '/sdcard/Android/data/com.samcheck.companion/files/samcheck_telemetry.json';
 
@@ -517,6 +518,40 @@ export function parseDisplayHardwareForensics(params: {
   };
 }
 
+/**
+ * `dumpsys device_policy` prints the owner on the lines BELOW the header:
+ *   Device Owner:
+ *     admin=ComponentInfo{com.mdm.agent/com.mdm.agent.AdminReceiver}
+ *     name=...
+ *     package=com.mdm.agent
+ * Some builds print it inline (`Device Owner: admin=...` / `mDeviceOwner=...`).
+ */
+export function parseDeviceOwnerDetected(raw: string): boolean {
+  if (!raw || !/device\s*owner/i.test(raw)) return false;
+  const lines = raw.replace(/\r/g, '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (!/device\s*owner/i.test(lines[i])) continue;
+    const block = lines.slice(i, i + 5).join('\n');
+    if (/(admin=ComponentInfo\{[^}\s]+\}|package=[A-Za-z][\w.]+)/i.test(block)) return true;
+    const inline = lines[i].match(/(?:Device Owner:|mDeviceOwner=)\s*(\S+)/i);
+    if (inline && !/^(null|none|-|\{\})$/i.test(inline[1]) && /[a-z]\w*\.[a-z]/i.test(inline[1])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** One stable report number per connected phone for the whole app session (PDF no. must not change). */
+const reportIdBySerial = new Map<string, string>();
+function stableReportId(adbSerial: string, serialNumber: string): string {
+  let id = reportIdBySerial.get(adbSerial);
+  if (!id) {
+    id = `SAM-${serialNumber.slice(-6).toUpperCase()}-${Date.now().toString().slice(-4)}`;
+    reportIdBySerial.set(adbSerial, id);
+  }
+  return id;
+}
+
 let cachedReportSerial: string | null = null;
 let cachedReport: DeviceInspectionReport | null = null;
 let cachedCompanionInstalled = false;
@@ -828,7 +863,7 @@ async function pollConnectedSamsungDeviceInternal(
         '-s',
         adbSerial,
         'shell',
-        'dumpsys device_policy 2>/dev/null | grep -iE "Device Owner:|mDeviceOwner" | head -n 10 || true',
+        'dumpsys device_policy 2>/dev/null | grep -iE -A4 "Device Owner" | head -n 30 || true',
       ]),
       getInstalledCompanionVersion(adbSerial),
       pullLatestTelemetryFromDevice(adbSerial),
@@ -945,9 +980,7 @@ async function pollConnectedSamsungDeviceInternal(
       props['persist.sys.knox.kg.state'] ||
       null;
 
-    const mdmOwnerDetected =
-      /Device Owner:\s*\S+/i.test(rawDevicePolicy) &&
-      !/Device Owner:\s*null/i.test(rawDevicePolicy);
+    const mdmOwnerDetected = parseDeviceOwnerDetected(rawDevicePolicy);
 
     let suPath = '';
     let selinuxEnforcing: boolean | null = null;
@@ -1032,7 +1065,7 @@ async function pollConnectedSamsungDeviceInternal(
     });
 
     const report = buildInspectionReport({
-      id: `SAM-${serialNumber.slice(-6).toUpperCase()}-${Date.now().toString().slice(-4)}`,
+      id: stableReportId(adbSerial, serialNumber),
       isDemo: false,
       identity: {
         marketingName,
@@ -1119,7 +1152,7 @@ async function launchApkWithTab(serial: string, startTab: string): Promise<void>
     '-s',
     serial,
     'shell',
-    `input keyevent KEYCODE_WAKEUP; am start -W -n ${COMPANION_ACTIVITY} --es start_tab ${startTab} --es device_serial ${serial}`,
+    `input keyevent KEYCODE_WAKEUP; am start -W -n ${COMPANION_ACTIVITY} --es start_tab ${startTab} --es device_serial ${serial} --es session_token ${TELEMETRY_SESSION_TOKEN}`,
   ]);
 }
 
@@ -1149,7 +1182,7 @@ export async function runForcedHardwareTest(
         '-s',
         serial,
         'shell',
-        `input keyevent KEYCODE_WAKEUP; am start -W -n ${COMPANION_ACTIVITY} --es start_tab dashboard --es device_serial ${serial}`,
+        `input keyevent KEYCODE_WAKEUP; am start -W -n ${COMPANION_ACTIVITY} --es start_tab dashboard --es device_serial ${serial} --es session_token ${TELEMETRY_SESSION_TOKEN}`,
       ]);
       return {
         ok: true,
@@ -1357,17 +1390,28 @@ export async function captureDeviceScreenshot(): Promise<DeviceScreenshotResult>
   }
 }
 
-const SUSPICIOUS_PACKAGE_RULES: Array<{ pattern: RegExp; reason: string }> = [
-  { pattern: /magisk/i, reason: 'Magisk (Root yöneticisi)' },
-  { pattern: /kernelsu|weishu\.kernelsu/i, reason: 'KernelSU (Çekirdek seviyesi root)' },
-  { pattern: /apatch/i, reason: 'APatch (Root aracı)' },
-  { pattern: /lsposed|edxposed|xposed/i, reason: 'LSPosed / Xposed (Sistem kanca/modül aracı)' },
-  { pattern: /hidemyapplist|hma/i, reason: 'Hide My Applist (Root gizleme aracı)' },
-  { pattern: /luckypatcher|chelpus/i, reason: 'Lucky Patcher (Uygulama yamama aracı)' },
-  { pattern: /supersu|kingroot|kingoroot/i, reason: 'Eski Root yöneticisi' },
-  { pattern: /fakegps|mocklocation|lexa\.fakegps/i, reason: 'Sahte Konum (Fake GPS) aracı' },
-  { pattern: /frida/i, reason: 'Frida (Uygulama enjeksiyon aracı)' },
+const SUSPICIOUS_PACKAGE_RULES: Array<{
+  pattern: RegExp;
+  reason: string;
+  level: 'critical' | 'warning';
+}> = [
+  { pattern: /magisk/i, reason: 'Magisk (Root yöneticisi)', level: 'critical' },
+  { pattern: /kernelsu/i, reason: 'KernelSU (Çekirdek seviyesi root)', level: 'critical' },
+  { pattern: /^me\.bmax\.apatch$|\bapatch\b/i, reason: 'APatch (Root aracı)', level: 'critical' },
+  { pattern: /lsposed|edxposed|de\.robv\.android\.xposed/i, reason: 'LSPosed / Xposed (Sistem kanca/modül aracı)', level: 'critical' },
+  { pattern: /hidemyapplist/i, reason: 'Hide My Applist (Root gizleme aracı)', level: 'critical' },
+  { pattern: /^eu\.chainfire\.supersu|kingroot|kingoroot/i, reason: 'Eski Root yöneticisi', level: 'critical' },
+  { pattern: /frida/i, reason: 'Frida (Uygulama enjeksiyon aracı)', level: 'critical' },
+  { pattern: /luckypatcher|chelpus/i, reason: 'Lucky Patcher (Uygulama yamama aracı)', level: 'warning' },
+  { pattern: /fakegps|mocklocation|lexa\.fakegps/i, reason: 'Sahte Konum (Fake GPS) aracı', level: 'warning' },
 ];
+
+export function classifySuspiciousPackage(
+  packageName: string
+): { reason: string; level: 'critical' | 'warning' } | null {
+  const rule = SUSPICIOUS_PACKAGE_RULES.find((r) => r.pattern.test(packageName));
+  return rule ? { reason: rule.reason, level: rule.level } : null;
+}
 
 export async function scanInstalledPackages(): Promise<PackageScanResult> {
   const serial = activeSerialForTests;
@@ -1381,23 +1425,29 @@ export async function scanInstalledPackages(): Promise<PackageScanResult> {
     };
   }
   try {
-    const out = await runAdb(['-s', serial, 'shell', 'pm', 'list', 'packages', '-3'], 10000);
-    const pkgNames = out
-      .split('\n')
-      .map((l) => l.trim().replace(/^package:/, ''))
-      .filter((p) => p.length > 0 && p !== COMPANION_PACKAGE)
-      .sort();
+    // -u also lists apps that were "uninstalled" but kept their data (common trick to hide root managers)
+    const out = await runAdb(['-s', serial, 'shell', 'pm', 'list', 'packages', '-3', '-u'], 10000);
+    const pkgNames = [
+      ...new Set(
+        out
+          .split('\n')
+          .map((l) => l.trim().replace(/^package:/, ''))
+          .filter((p) => p.length > 0 && p !== COMPANION_PACKAGE)
+      ),
+    ].sort();
 
     const apps: InstalledAppInfo[] = pkgNames.map((packageName) => {
-      const matchedRule = SUSPICIOUS_PACKAGE_RULES.find((r) => r.pattern.test(packageName));
+      const match = classifySuspiciousPackage(packageName);
       return {
         packageName,
-        suspiciousReason: matchedRule?.reason,
+        suspiciousReason: match?.reason,
+        suspiciousLevel: match?.level,
       };
     });
     const suspiciousApps = apps.filter((a) => Boolean(a.suspiciousReason));
     return {
       ok: true,
+      serial,
       totalCount: apps.length,
       suspiciousApps,
       apps,

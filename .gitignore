@@ -15,3 +15,7 @@ Thumbs.db
 
 # Keep pre-built signed Companion APK tracked so other machines don't need Android SDK!
 !resources/samcheck-companion.apk
+
+# Android signing keys must never be committed
+*.keystore
+*.jks

@@ -15,6 +15,8 @@ import {
 import { createDemoReport } from '../shared/demoDevices';
 import { DEFAULT_PHYSICAL_CHECKS } from '../shared/physicalChecklistData';
 import {
+  classifySuspiciousPackage,
+  parseDeviceOwnerDetected,
   parseAdbDevicesList,
   parseBatteryDumpsys,
   parseDfDataOutput,
@@ -24,6 +26,12 @@ import {
   parseSysfsBatteryFallback,
   selectTargetAdbDevice,
 } from '../../electron/adbService';
+import {
+  TELEMETRY_SESSION_TOKEN,
+  validateTelemetryRequest,
+} from '../../electron/phoneTestServer';
+
+const ALL_PASSED_CHECKS = DEFAULT_PHYSICAL_CHECKS.map((item) => ({ ...item, status: 'pass' as const }));
 
 describe('SamCheck Samsung Database & Serial Decoder', () => {
   it('decodes Samsung 11-character serial numbers into Turkish month and year', () => {
@@ -311,7 +319,7 @@ describe('SamCheck Smart Risk Engine & Demo Scenarios', () => {
     expect(cloned.score).toBeLessThanOrEqual(50);
     expect(cloned.findings.some((f) => f.id === 'btk-imei-blacklisted')).toBe(true);
 
-    const verifiedTr = recomputeReportWithPhysicalChecks(clean, DEFAULT_PHYSICAL_CHECKS, null, 'registered_tr');
+    const verifiedTr = recomputeReportWithPhysicalChecks(clean, ALL_PASSED_CHECKS, null, 'registered_tr');
     expect(verifiedTr.verdict).toBe('clean');
     expect(verifiedTr.findings.some((f) => f.id === 'btk-imei-verified-tr')).toBe(true);
   });
@@ -361,7 +369,7 @@ describe('SamCheck Smart Risk Engine & Demo Scenarios', () => {
       updatedAtIso: new Date().toISOString(),
     };
 
-    const healthyStress = recomputeReportWithPhysicalChecks(clean, DEFAULT_PHYSICAL_CHECKS, {
+    const healthyStress = recomputeReportWithPhysicalChecks(clean, ALL_PASSED_CHECKS, {
       ...baseTele,
       biometricHwStatus: 'OK',
       autoStressCompleted: true,
@@ -400,5 +408,98 @@ describe('SamCheck Smart Risk Engine & Demo Scenarios', () => {
     expect(failingStress.findings.some((f) => f.id === 'apk-storage-integrity-fail')).toBe(true);
     expect(failingStress.findings.some((f) => f.id === 'apk-ram-integrity-fail')).toBe(true);
     expect(failingStress.findings.some((f) => f.id === 'apk-camera-live-open-fail')).toBe(true);
+  });
+});
+
+describe('SamCheck v3.1.1 quick fixes', () => {
+  it('never calls a phone "clean" before its physical tests are done', () => {
+    const clean = createDemoReport('clean-tr-s24u');
+    const unfinished = recomputeReportWithPhysicalChecks(clean, DEFAULT_PHYSICAL_CHECKS);
+    expect(unfinished.verdict).toBe('attention');
+    expect(unfinished.verdictTitle).toBe('Ekspertiz Tamamlanmadı');
+    expect(unfinished.score).toBe(100);
+    expect(unfinished.findings.some((f) => f.id === 'physical-tests-incomplete')).toBe(true);
+
+    const finished = recomputeReportWithPhysicalChecks(clean, ALL_PASSED_CHECKS);
+    expect(finished.verdict).toBe('clean');
+    expect(finished.findings.some((f) => f.id === 'physical-tests-incomplete')).toBe(false);
+
+    // "Not applicable" counts as done
+    const withNa = ALL_PASSED_CHECKS.map((item) =>
+      item.id === 'body-chin-barometer' ? { ...item, status: 'na' as const } : item
+    );
+    expect(recomputeReportWithPhysicalChecks(clean, withNa).verdict).toBe('clean');
+  });
+
+  it('treats unmeasured APK RAM/storage results (null) as unknown, never as hardware failure', () => {
+    const clean = createDemoReport('clean-tr-s24u');
+    const res = recomputeReportWithPhysicalChecks(clean, ALL_PASSED_CHECKS, {
+      updatedAtMs: Date.now(),
+      liveHz: 120, physicalInches: 6.8, xdpi: 500, ydpi: 500,
+      isHdrSupported: true, isWideColorGamut: true, hasJazzhandMultitouch: true,
+      completedColorSteps: 6, amoledPass: true, maxTouchPoints: 10, edgeCoveragePercent: 100,
+      touchGridPassed: true, touchPass: true, proximityPassed: true, lightPassed: true,
+      currentLux: 250, gyroPassed: true, accelPassed: true, sensorsPass: true,
+      earpiecePlayed: true, speakerPlayed: true, audioPass: true, micPassed: true,
+      maxMicDb: 68, micVerdict: true, volumeUpPressed: true, volumeDownPressed: true,
+      vibrationTriggered: true, keysVibPass: true, cameraModuleCount: 5, hasHardwareOis: true,
+      torchTested: true, cameraTorchPass: true, hasBarometer: true, currentHpa: 1013,
+      maxDeltaHpa: 1.2, barometerSealPassed: true, bodySealPass: true,
+      updatedAtIso: new Date().toISOString(),
+      autoStressCompleted: true,
+      storageIntegrityOk: null,
+      ramIntegrityOk: null,
+    });
+    expect(res.findings.some((f) => f.id === 'apk-storage-integrity-fail')).toBe(false);
+    expect(res.findings.some((f) => f.id === 'apk-ram-integrity-fail')).toBe(false);
+  });
+
+  it('detects MDM device owner printed on the lines below the "Device Owner:" header', () => {
+    const multiLine = `  Device Owner:
+    admin=ComponentInfo{com.mdm.agent/com.mdm.agent.AdminReceiver}
+    name=
+    package=com.mdm.agent`;
+    expect(parseDeviceOwnerDetected(multiLine)).toBe(true);
+    expect(parseDeviceOwnerDetected('  Device Owner: admin=ComponentInfo{com.x/.R}')).toBe(true);
+    expect(parseDeviceOwnerDetected('')).toBe(false);
+    expect(parseDeviceOwnerDetected('  Device Owner: null')).toBe(false);
+    expect(parseDeviceOwnerDetected('  mDeviceOwner=null')).toBe(false);
+    expect(parseDeviceOwnerDetected('  Device Owner:\n  Profile Owner (User 0):')).toBe(false);
+  });
+
+  it('classifies root tools without false positives and feeds them into the score', () => {
+    expect(classifySuspiciousPackage('com.topjohnwu.magisk')?.level).toBe('critical');
+    expect(classifySuspiciousPackage('com.tsng.hidemyapplist')?.level).toBe('critical');
+    expect(classifySuspiciousPackage('com.lexa.fakegps')?.level).toBe('warning');
+    // Former 'hma' substring rule matched harmless apps like these
+    expect(classifySuspiciousPackage('com.shmail.app')).toBeNull();
+    expect(classifySuspiciousPackage('com.ahmadullahpk.alldocumentreader')).toBeNull();
+
+    const clean = createDemoReport('clean-tr-s24u');
+    const rooted = recomputeReportWithPhysicalChecks(clean, ALL_PASSED_CHECKS, null, 'unchecked', [
+      { packageName: 'com.topjohnwu.magisk', suspiciousReason: 'Magisk', suspiciousLevel: 'critical' },
+    ]);
+    expect(rooted.verdict).toBe('risky');
+    expect(rooted.findings.some((f) => f.id === 'suspicious-packages' && f.severity === 'critical')).toBe(true);
+
+    const gpsOnly = recomputeReportWithPhysicalChecks(clean, ALL_PASSED_CHECKS, null, 'unchecked', [
+      { packageName: 'com.lexa.fakegps', suspiciousReason: 'Fake GPS', suspiciousLevel: 'warning' },
+    ]);
+    expect(gpsOnly.verdict).toBe('attention');
+
+    const noApps = recomputeReportWithPhysicalChecks(clean, ALL_PASSED_CHECKS, null, 'unchecked', []);
+    expect(noApps.verdict).toBe('clean');
+  });
+
+  it('rejects telemetry pushes from browsers or senders without the session token', () => {
+    const ok = {
+      'content-type': 'application/json; charset=utf-8',
+      'x-samcheck-token': TELEMETRY_SESSION_TOKEN,
+    };
+    expect(validateTelemetryRequest(ok)).toBeNull();
+    expect(validateTelemetryRequest({ ...ok, origin: 'https://evil.example' })).toBe(403);
+    expect(validateTelemetryRequest({ ...ok, 'content-type': 'text/plain' })).toBe(415);
+    expect(validateTelemetryRequest({ 'content-type': 'application/json' })).toBe(401);
+    expect(validateTelemetryRequest({ ...ok, 'x-samcheck-token': 'wrong' })).toBe(401);
   });
 });

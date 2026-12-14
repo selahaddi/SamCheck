@@ -88,10 +88,13 @@ export interface DeviceScreenshotResult {
 export interface InstalledAppInfo {
   packageName: string;
   suspiciousReason?: string;
+  suspiciousLevel?: 'critical' | 'warning';
 }
 
 export interface PackageScanResult {
   ok: boolean;
+  /** ADB serial of the phone that was scanned (used to drop stale results after a device switch). */
+  serial?: string;
   totalCount: number;
   suspiciousApps: InstalledAppInfo[];
   apps: InstalledAppInfo[];

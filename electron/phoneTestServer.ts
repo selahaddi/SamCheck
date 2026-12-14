@@ -1,7 +1,17 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import { CompanionApkTelemetry } from '../src/shared/types';
 
 export const APK_TELEMETRY_PORT = 18923;
+const MAX_TELEMETRY_BODY_BYTES = 256 * 1024;
+
+/**
+ * Per-session secret handed to the companion APK via `am start --es session_token`.
+ * HTTP pushes without it are rejected, so a web page or another local program cannot
+ * inject fake "all tests passed" telemetry. (The ADB file channel is read directly from
+ * the phone and does not need it.)
+ */
+export const TELEMETRY_SESSION_TOKEN = crypto.randomBytes(16).toString('hex');
 
 let serverInstance: http.Server | null = null;
 let latestApkTelemetry: CompanionApkTelemetry | null = null;
@@ -178,6 +188,21 @@ export function ingestApkTelemetryPayload(
   }
 }
 
+/**
+ * Returns an HTTP status code to reject with, or null when the request is acceptable.
+ * - Browsers always send an Origin header on cross-site POSTs: the APK never does.
+ * - Requiring application/json forces a CORS preflight which this server never approves.
+ * - The session token proves the sender was launched by this SamCheck instance.
+ */
+export function validateTelemetryRequest(headers: http.IncomingHttpHeaders): number | null {
+  if (headers.origin) return 403;
+  const contentType = String(headers['content-type'] || '').toLowerCase();
+  if (!contentType.startsWith('application/json')) return 415;
+  const token = headers['x-samcheck-token'];
+  if (token !== TELEMETRY_SESSION_TOKEN) return 401;
+  return null;
+}
+
 export async function ensureApkTelemetryServer(): Promise<number> {
   if (serverInstance) {
     return APK_TELEMETRY_PORT;
@@ -186,12 +211,31 @@ export async function ensureApkTelemetryServer(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = http.createServer((req, res) => {
       if (req.method === 'POST' && req.url?.startsWith('/apk-telemetry')) {
-        let body = '';
-        req.on('data', (chunk) => {
-          body += chunk;
+        const rejection = validateTelemetryRequest(req.headers);
+        if (rejection) {
+          res.writeHead(rejection, { 'Content-Type': 'application/json' });
+          res.end('{"ok":false}');
+          req.resume();
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        let aborted = false;
+        req.on('data', (chunk: Buffer) => {
+          if (aborted) return;
+          size += chunk.length;
+          if (size > MAX_TELEMETRY_BODY_BYTES) {
+            aborted = true;
+            res.writeHead(413, { 'Content-Type': 'application/json' });
+            res.end('{"ok":false}');
+            req.destroy();
+            return;
+          }
+          chunks.push(chunk);
         });
         req.on('end', () => {
-          ingestApkTelemetryPayload(body);
+          if (aborted) return;
+          ingestApkTelemetryPayload(Buffer.concat(chunks).toString('utf8'));
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end('{"ok":true}');
         });

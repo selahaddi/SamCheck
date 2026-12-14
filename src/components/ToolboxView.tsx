@@ -24,7 +24,6 @@ import {
   capturePhoneScreenshot,
   openIntegratedEdevletWindow,
   savePhoneScreenshot,
-  scanPhonePackages,
   triggerForcedHardwareTest,
   triggerToolboxAction,
 } from '../lib/bridge';
@@ -37,6 +36,12 @@ interface ToolboxViewProps {
   onUpdateImei1: (val: string) => void;
   onUpdateImei2: (val: string) => void;
   onUpdateBtkStatus: (status: BtkVerificationStatus) => void;
+  /** Installed-app scan result, kept in App so it feeds the score and the PDF report. */
+  pkgResult: PackageScanResult | null;
+  pkgBusy: boolean;
+  onScanPackages: () => void;
+  /** Archived (history) report: show data but never write to the live inspection. */
+  readOnly?: boolean;
 }
 
 export const ToolboxView: React.FC<ToolboxViewProps> = ({
@@ -47,7 +52,12 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
   onUpdateImei1,
   onUpdateImei2,
   onUpdateBtkStatus,
+  pkgResult,
+  pkgBusy,
+  onScanPackages,
+  readOnly = false,
 }) => {
+  const actionsLocked = report.isDemo || readOnly;
   const imei1Id = useId();
   const imei2Id = useId();
   const [imei1Blurred, setImei1Blurred] = useState(false);
@@ -57,8 +67,6 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
   const [screenshotBusy, setScreenshotBusy] = useState(false);
   const [screenshotMsg, setScreenshotMsg] = useState<string | null>(null);
 
-  const [pkgBusy, setPkgBusy] = useState(false);
-  const [pkgResult, setPkgResult] = useState<PackageScanResult | null>(null);
 
   const [toolBusy, setToolBusy] = useState<string | null>(null);
   const [toolMsg, setToolMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -107,12 +115,6 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
     }
   };
 
-  const handleScanPackages = async () => {
-    setPkgBusy(true);
-    const res = await scanPhonePackages();
-    setPkgResult(res);
-    setPkgBusy(false);
-  };
 
   const handleQuickAction = async (
     key: string,
@@ -189,6 +191,7 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
                     ? 'imei-valid'
                     : ''
                 }`}
+                readOnly={readOnly}
                 onChange={(e) => onUpdateImei1(e.target.value.replace(/\D/g, '').slice(0, 15))}
                 onBlur={() => setImei1Blurred(true)}
               />
@@ -216,12 +219,13 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
                 placeholder="İkinci IMEI varsa girin"
                 value={imei2}
                 className="imei-input"
+                readOnly={readOnly}
                 onChange={(e) => onUpdateImei2(e.target.value.replace(/\D/g, '').slice(0, 15))}
               />
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                disabled={report.isDemo}
+                disabled={actionsLocked}
                 onClick={() =>
                   handleQuickAction('imei-dial', () =>
                     triggerForcedHardwareTest('open_imei_dialer')
@@ -247,6 +251,7 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
                 key={opt.value}
                 type="button"
                 className={`btk-pill ${opt.tone} ${btkStatus === opt.value ? 'active' : ''}`}
+                disabled={readOnly}
                 onClick={() => onUpdateBtkStatus(opt.value)}
               >
                 {opt.label}
@@ -277,7 +282,7 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={report.isDemo || screenshotBusy}
+              disabled={actionsLocked || screenshotBusy}
               onClick={handleCaptureScreenshot}
             >
               <Camera size={15} />
@@ -323,8 +328,8 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            disabled={report.isDemo || pkgBusy}
-            onClick={handleScanPackages}
+            disabled={actionsLocked || pkgBusy}
+            onClick={onScanPackages}
           >
             <PackageSearch size={15} />
             <span>{pkgBusy ? 'Taranıyor...' : 'Kurulu Uygulamaları Tara'}</span>
@@ -407,7 +412,7 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            disabled={report.isDemo || toolBusy !== null}
+            disabled={actionsLocked || toolBusy !== null}
             onClick={() =>
               handleQuickAction('star0', () => triggerForcedHardwareTest('open_factory_dialer'))
             }
@@ -419,7 +424,7 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            disabled={report.isDemo || toolBusy !== null}
+            disabled={actionsLocked || toolBusy !== null}
             onClick={() =>
               handleQuickAction('star1234', () => triggerToolboxAction('open_software_dialer'))
             }
@@ -431,7 +436,7 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            disabled={report.isDemo || toolBusy !== null}
+            disabled={actionsLocked || toolBusy !== null}
             onClick={() =>
               handleQuickAction('batset', () => triggerToolboxAction('open_battery_settings'))
             }
@@ -448,7 +453,7 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
           <button
             type="button"
             className="btn btn-ghost btn-sm"
-            disabled={report.isDemo || toolBusy !== null}
+            disabled={actionsLocked || toolBusy !== null}
             onClick={() => setPendingReboot('reboot_normal')}
           >
             Normal Yeniden Başlat
@@ -456,7 +461,7 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
           <button
             type="button"
             className="btn btn-ghost btn-sm"
-            disabled={report.isDemo || toolBusy !== null}
+            disabled={actionsLocked || toolBusy !== null}
             onClick={() => setPendingReboot('reboot_recovery')}
           >
             Recovery (Kurtarma) Modu
@@ -464,7 +469,7 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
           <button
             type="button"
             className="btn btn-ghost btn-sm"
-            disabled={report.isDemo || toolBusy !== null}
+            disabled={actionsLocked || toolBusy !== null}
             onClick={() => setPendingReboot('reboot_download')}
           >
             Download (Odin) Modu

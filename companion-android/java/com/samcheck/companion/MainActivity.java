@@ -97,6 +97,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private static final int REQ_RECORD_AUDIO = 4001;
 
     private String deviceSerial = "";
+    private String sessionToken = "";
     private String micPermissionError = "";
 
     // Separate executors so audio/stress NEVER block telemetry delivery!
@@ -329,6 +330,10 @@ public class MainActivity extends Activity implements SensorEventListener {
         String extraSerial = intent.getStringExtra("device_serial");
         if (extraSerial != null && !extraSerial.trim().isEmpty()) {
             deviceSerial = extraSerial.trim();
+        }
+        String extraToken = intent.getStringExtra("session_token");
+        if (extraToken != null && !extraToken.trim().isEmpty()) {
+            sessionToken = extraToken.trim();
         }
         String tab = intent.getStringExtra("start_tab");
         if ("reset".equalsIgnoreCase(tab)) {
@@ -1476,8 +1481,8 @@ public class MainActivity extends Activity implements SensorEventListener {
                         cpuStressScore, cpuThrottlePercent,
                         stressVoltSagMv, stressStartVoltMv, stressMinVoltMv,
                         stressTempDeltaC, stressPeakTempC,
-                        storageWriteMbps, storageReadMbps, Boolean.TRUE.equals(storageIntegrityOk) ? "Sağlam" : "HATA!",
-                        ramBandwidthMbps, Boolean.TRUE.equals(ramIntegrityOk) ? "Sağlam" : "HATA!",
+                        storageWriteMbps, storageReadMbps, integrityLabel(storageIntegrityOk),
+                        ramBandwidthMbps, integrityLabel(ramIntegrityOk),
                         Boolean.TRUE.equals(cameraLiveOpenPassed) ? "✅ (" + cameraLiveOpenedCount + ")" : "❌",
                         Boolean.TRUE.equals(vibrationAutoVerified) ? "✅" : "⚠️",
                         Boolean.TRUE.equals(acousticLoopbackPassed) ? "✅" : "⚠️"));
@@ -1839,39 +1844,62 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
     }
 
-    private void runAutoRamStressStage() {
-        try {
-            final int intsLen = 4 * 1024 * 1024; // 16 MB
-            int[] buf = new int[intsLen];
-            long t0 = System.nanoTime();
-            boolean ok = true;
-            int[] patterns = {0xAA55AA55, 0x55AA55AA, 0x0F0F0F0F, 0xF0F0F0F0};
-            for (int round = 0; round < 6; round++) {
-                int pat = patterns[round % patterns.length];
-                for (int i = 0; i < intsLen; i++) {
-                    buf[i] = pat ^ (i * 31);
-                }
-                for (int i = 0; i < intsLen; i += 4) {
-                    if (buf[i] != (pat ^ (i * 31))) {
-                        ok = false;
-                        break;
-                    }
-                }
-                if (!ok) break;
-            }
-            double sec = Math.max(0.01, (System.nanoTime() - t0) / 1_000_000_000.0);
-            double totalMb = 6.0 * 16.0 * 1.25;
-            ramIntegrityOk = ok;
-            ramBandwidthMbps = totalMb / sec;
-        } catch (Throwable ignored) {
-            ramIntegrityOk = false;
-        }
+    private static String integrityLabel(Boolean ok) {
+        if (ok == null) return "Ölçülemedi";
+        return ok ? "Sağlam" : "HATA!";
     }
 
+    /**
+     * Only a real bit mismatch marks RAM as faulty. Allocation failures (low free memory)
+     * leave the result as null ("Ölçülemedi") instead of a false hardware-failure alarm.
+     */
+    private void runAutoRamStressStage() {
+        int[] buf;
+        final int intsLen = 4 * 1024 * 1024; // 16 MB
+        try {
+            buf = new int[intsLen];
+        } catch (OutOfMemoryError oom) {
+            ramIntegrityOk = null;
+            ramBandwidthMbps = 0;
+            return;
+        }
+        long t0 = System.nanoTime();
+        boolean ok = true;
+        int[] patterns = {0xAA55AA55, 0x55AA55AA, 0x0F0F0F0F, 0xF0F0F0F0};
+        for (int round = 0; round < 6 && ok; round++) {
+            int pat = patterns[round % patterns.length];
+            for (int i = 0; i < intsLen; i++) {
+                buf[i] = pat ^ (i * 31);
+            }
+            for (int i = 0; i < intsLen; i++) {
+                if (buf[i] != (pat ^ (i * 31))) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        double sec = Math.max(0.01, (System.nanoTime() - t0) / 1_000_000_000.0);
+        double totalMb = 6.0 * 16.0 * 2.0;
+        ramIntegrityOk = ok;
+        ramBandwidthMbps = totalMb / sec;
+    }
+
+    /**
+     * Only a real read-back mismatch marks storage as faulty. A full disk or I/O exception
+     * leaves the result as null ("Ölçülemedi") so second-hand phones with full storage are
+     * never reported as having a broken UFS chip.
+     */
     private void runAutoStorageBenchStage() {
-        File benchFile = new File(getCacheDir(), "samcheck_ufs_bench.bin");
+        File cacheDir = getCacheDir();
+        File benchFile = new File(cacheDir, "samcheck_ufs_bench.bin");
         final int chunkSize = 1024 * 1024; // 1 MB
         final int chunks = 32; // 32 MB
+        if (cacheDir.getUsableSpace() < 128L * 1024 * 1024) {
+            storageIntegrityOk = null;
+            storageWriteMbps = 0;
+            storageReadMbps = 0;
+            return;
+        }
         byte[] chunk = new byte[chunkSize];
         for (int i = 0; i < chunkSize; i++) {
             chunk[i] = (byte) ((i * 131 + 17) & 0xFF);
@@ -1893,26 +1921,31 @@ public class MainActivity extends Activity implements SensorEventListener {
             boolean ok = true;
             long rStart = System.nanoTime();
             try (FileInputStream fis = new FileInputStream(benchFile)) {
-                for (int c = 0; c < chunks; c++) {
+                for (int c = 0; c < chunks && ok; c++) {
                     int totalRead = 0;
                     while (totalRead < chunkSize) {
                         int n = fis.read(readBuf, totalRead, chunkSize - totalRead);
                         if (n <= 0) break;
                         totalRead += n;
                     }
-                    if (totalRead != chunkSize || (readBuf[0] & 0xFF) != (c & 0xFF)
-                            || readBuf[chunkSize - 1] != chunk[chunkSize - 1]
-                            || readBuf[chunkSize / 2] != chunk[chunkSize / 2]) {
+                    if (totalRead != chunkSize || (readBuf[0] & 0xFF) != (c & 0xFF)) {
                         ok = false;
                         break;
+                    }
+                    for (int i = 1; i < chunkSize; i++) {
+                        if (readBuf[i] != chunk[i]) {
+                            ok = false;
+                            break;
+                        }
                     }
                 }
             }
             double rSec = Math.max(0.01, (System.nanoTime() - rStart) / 1_000_000_000.0);
             storageReadMbps = chunks / rSec;
             storageIntegrityOk = ok;
-        } catch (Exception ignored) {
-            storageIntegrityOk = false;
+        } catch (Exception ioError) {
+            // Disk full / permission / transient I/O error: not proof of a broken chip
+            storageIntegrityOk = null;
         } finally {
             if (benchFile.exists()) {
                 //noinspection ResultOfMethodCallIgnored
@@ -2207,6 +2240,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                     conn.setRequestMethod("POST");
                     conn.setDoOutput(true);
                     conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    if (!sessionToken.isEmpty()) {
+                        conn.setRequestProperty("X-SamCheck-Token", sessionToken);
+                    }
                     try (OutputStream os = conn.getOutputStream()) {
                         os.write(payload);
                     }

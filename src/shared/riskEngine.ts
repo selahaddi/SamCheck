@@ -8,6 +8,7 @@ import {
   DeviceSecurity,
   DeviceSoftware,
   DeviceStorage,
+  InstalledAppInfo,
   OverallVerdict,
   PhysicalCheckItem,
   SmartRiskFinding,
@@ -42,6 +43,8 @@ export function evaluateDeviceRisks(params: {
   apkTelemetry?: CompanionApkTelemetry | null;
   btkStatus?: BtkVerificationStatus;
   referenceDate?: Date;
+  /** Result of the installed-app scan; undefined = not scanned yet. */
+  suspiciousApps?: InstalledAppInfo[];
 }): {
   findings: SmartRiskFinding[];
   verdict: OverallVerdict;
@@ -59,6 +62,7 @@ export function evaluateDeviceRisks(params: {
     apkTelemetry = null,
     btkStatus = 'unchecked',
     referenceDate = new Date(),
+    suspiciousApps,
   } = params;
   const findings: SmartRiskFinding[] = [];
   let score = 100;
@@ -465,6 +469,26 @@ export function evaluateDeviceRisks(params: {
     });
   }
 
+  // 4b. Root / hook / patch tools found by the installed-app scan
+  if (suspiciousApps && suspiciousApps.length > 0) {
+    const criticalApps = suspiciousApps.filter((a) => a.suspiciousLevel !== 'warning');
+    const listText = suspiciousApps
+      .map((a) => `${a.suspiciousReason || 'Şüpheli araç'} [${a.packageName}]`)
+      .join(', ');
+    const isCritical = criticalApps.length > 0;
+    score -= isCritical ? 25 : 10;
+    findings.push({
+      id: 'suspicious-packages',
+      severity: isCritical ? 'critical' : 'warning',
+      title: isCritical
+        ? `Root / Sistem Müdahale Aracı Kurulu (${criticalApps.length} uygulama)`
+        : `Şüpheli Yardımcı Uygulama Kurulu (${suspiciousApps.length} uygulama)`,
+      description: isCritical
+        ? `Telefonda root yöneticisi veya sistem kanca/gizleme aracı bulundu: ${listText}. Bu araçlar Knox, bootloader ve root kontrollerini gizleyebilir; cihazdaki diğer "temiz" sonuçlara temkinli yaklaşın.`
+        : `Telefonda şu uygulamalar bulundu: ${listText}. Tek başına donanım sorunu değildir ama cihazın yazılımla kurcalandığını gösterebilir.`,
+    });
+  }
+
   // 5. Fake battery flag & Android hardware health codes
   let batteryHasProblem = false;
   if (battery.fakeBatteryFlag === true) {
@@ -630,6 +654,20 @@ export function evaluateDeviceRisks(params: {
     });
   }
 
+  // 11. Unfinished inspection: never call a phone "clean" before its physical tests are done
+  const uncheckedPhysical = physicalChecks.filter((item) => item.status === 'unchecked');
+  const inspectionIncomplete = physicalChecks.length > 0 && uncheckedPhysical.length > 0;
+  if (inspectionIncomplete) {
+    findings.push({
+      id: 'physical-tests-incomplete',
+      severity: 'info',
+      title: `Donanım Testleri Tamamlanmadı (${uncheckedPhysical.length}/${physicalChecks.length} test yapılmadı)`,
+      description: `Şu testler henüz yapılmadı: ${uncheckedPhysical
+        .map((item) => item.category)
+        .join(', ')}. Ekran, dokunmatik, ses ve kamera kusurları yalnızca bu testlerle anlaşılır; testler bitmeden cihaz "Temiz" sayılmaz.`,
+    });
+  }
+
   score = Math.max(10, Math.min(100, score));
 
   const hasCritical = findings.some((f) => f.severity === 'critical');
@@ -654,6 +692,10 @@ export function evaluateDeviceRisks(params: {
     verdictTitle = 'Dikkat Gerektiriyor';
     verdictSubtitle =
       'Satın almadan veya teslim etmeden önce aşağıdaki akıllı risk uyarılarını ve fiziksel ekran testini inceleyin.';
+  } else if (inspectionIncomplete) {
+    verdict = 'attention';
+    verdictTitle = 'Ekspertiz Tamamlanmadı';
+    verdictSubtitle = `Yazılım ve güvenlik kontrollerinde sorun görünmüyor, ancak ${uncheckedPhysical.length} donanım testi henüz yapılmadı. Testleri tamamlayınca nihai karar verilecek.`;
   }
 
   const order: Record<SmartRiskFinding['severity'], number> = {
@@ -677,7 +719,8 @@ export function recomputeReportWithPhysicalChecks(
   baseReport: DeviceInspectionReport,
   physicalChecks: PhysicalCheckItem[],
   apkTelemetry?: CompanionApkTelemetry | null,
-  btkStatus: BtkVerificationStatus = 'unchecked'
+  btkStatus: BtkVerificationStatus = 'unchecked',
+  suspiciousApps?: InstalledAppInfo[]
 ): DeviceInspectionReport {
   const evaluation = evaluateDeviceRisks({
     identity: baseReport.identity,
@@ -690,6 +733,7 @@ export function recomputeReportWithPhysicalChecks(
     apkTelemetry: apkTelemetry ?? null,
     btkStatus,
     referenceDate: new Date(baseReport.inspectedAtIso),
+    suspiciousApps,
   });
 
   return {
