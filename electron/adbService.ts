@@ -48,7 +48,7 @@ const execFileAsync = promisify(execFile);
 
 export const COMPANION_PACKAGE = 'com.samcheck.companion';
 export const COMPANION_ACTIVITY = 'com.samcheck.companion/.MainActivity';
-export const COMPANION_REQUIRED_VERSION = 7;
+export const COMPANION_REQUIRED_VERSION = 8;
 const TELEMETRY_DEVICE_PATH =
   '/sdcard/Android/data/com.samcheck.companion/files/samcheck_telemetry.json';
 
@@ -825,6 +825,9 @@ function resolveHardwareAttestation(
 ): HardwareAttestationResult | null {
   if (!tele || !tele.attestationChain || tele.attestationChain.length === 0) return null;
   const expected = attestChallengeFor(serial);
+  // A chain made for an earlier SamCheck session (app restarted) is simply stale, not tampering:
+  // wait for the APK to answer this session's challenge instead of raising a false alarm.
+  if (tele.attestationChallenge && tele.attestationChallenge.toLowerCase() !== expected) return null;
   const key = `${serial}:${tele.attestationChain[0].slice(-64)}`;
   const cached = attestationCache.get(key);
   if (cached && (cached.revocationChecked || cached.status !== 'verified')) return cached;
@@ -1644,7 +1647,7 @@ export async function runForcedHardwareTest(
         ok: true,
         companionInstalled: true,
         message:
-          'Otomatik ekspertiz telefonda başladı (yaklaşık 1 dakika). Kamera, titreşim, hoparlör↔mikrofon, RAM, depolama ve donanım imzası otomatik ölçülüyor. Telefon "kabloyu çıkarın" dediğinde USB kablosunu 25 saniyeliğine çıkarıp sonra geri takın (gerçek pil ölçümü). e-Devlet IMEI sorgusu IMEI doldurulmuş olarak açılıyor; yalnızca doğrulama kodunu girip Sorgula düğmesine basın — sonuç otomatik işlenir.',
+          'Otomatik ekspertiz telefonda başladı (yaklaşık 1 dakika). Kamera, titreşim, hoparlör↔mikrofon, RAM, depolama ve donanım imzası otomatik ölçülüyor. Pil adımında telefon "ÇIKARIN" dediğinde USB kablosunu çıkarın, telefon titreyip "TEKRAR TAKIN" dediğinde (yaklaşık 20 sn sonra) geri takın. e-Devlet IMEI sorgusu IMEI doldurulmuş olarak açılıyor; yalnızca doğrulama kodunu girip Sorgula düğmesine basın — sonuç otomatik işlenir.',
       };
     }
 

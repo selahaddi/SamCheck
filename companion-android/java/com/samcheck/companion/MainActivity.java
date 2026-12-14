@@ -2099,7 +2099,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                 if (plugSnap[3] == 1) {
                     for (int w = 30; w > 0 && readBatterySnapshot()[3] == 1; w--) {
                         updateStressProgress(70, String.format(Locale.US,
-                                "6/6 • Gerçek pil ölçümü için USB kablosunu ŞİMDİ çıkarın ve 25 sn çıkarılmış bırakın (%d sn)... Çıkarmazsanız test şarjdayken yapılır.", w));
+                                "6/6 • ADIM 1: USB kablosunu ŞİMDİ ÇIKARIN (%d sn). Telefon \"TAKIN\" diyene kadar çıkarılmış bırakın (yaklaşık 20 sn). Çıkarmazsanız test şarjdayken yapılır.", w));
                         Thread.sleep(1000);
                     }
                 }
@@ -2175,7 +2175,11 @@ public class MainActivity extends Activity implements SensorEventListener {
                     stressVoltSagMv = Math.max(0, stressStartVoltMv - stressMinVoltMv);
                     stressTempDeltaC = Math.max(0f, stressPeakTempC - stressStartTempC);
                     updateStressProgress(72 + ((sec + 1) * 20) / loadSecs,
-                            String.format(Locale.US,
+                            Boolean.TRUE.equals(stressOnBattery)
+                                    ? String.format(Locale.US,
+                                    "6/6 • ADIM 2: Kablo ÇIKARILMIŞ kalsın — pil yük altında ölçülüyor, %d sn kaldı (Δ%d mV, %.1f °C)",
+                                    loadSecs - sec - 1, stressVoltSagMv, stressPeakTempC)
+                                    : String.format(Locale.US,
                                     "6/6 • Tam Yük CPU + Flaş + Ekran (%d/%d sn) — Δ%d mV, %.1f °C",
                                     sec + 1, loadSecs, stressVoltSagMv, stressPeakTempC));
                 }
@@ -2204,7 +2208,28 @@ public class MainActivity extends Activity implements SensorEventListener {
                 stressTempDeltaC = Math.max(0f, stressPeakTempC - stressStartTempC);
                 stressBatteryDropPct = Math.max(0, startLevel - endSnap[2]);
                 if (Boolean.TRUE.equals(stressOnBattery)) {
-                    updateStressProgress(98, "Ölçüm tamam — USB kablosunu tekrar takın; sonuçlar bilgisayara otomatik aktarılacak.");
+                    // ADIM 3: clear "plug it back in" moment, with a vibration so it is noticed
+                    // even when the user is looking at the PC. Waits up to 60 s for the cable.
+                    try {
+                        if (vibrator != null) {
+                            vibrator.vibrate(VibrationEffect.createWaveform(new long[]{0, 300, 200, 300}, -1));
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    boolean replugged = false;
+                    for (int w = 60; w > 0; w--) {
+                        if (readBatterySnapshot()[3] == 1) {
+                            replugged = true;
+                            break;
+                        }
+                        updateStressProgress(98, String.format(Locale.US,
+                                "6/6 • ADIM 3: Ölçüm bitti — USB kablosunu ŞİMDİ TEKRAR TAKIN (%d sn)", w));
+                        Thread.sleep(1000);
+                    }
+                    updateStressProgress(99, replugged
+                            ? "Kablo takıldı ✓ — sonuçlar bilgisayara aktarılıyor..."
+                            : "Kablo takılmadı — kabloyu taktığınızda sonuçlar bilgisayara otomatik aktarılacak.");
+                    if (replugged) Thread.sleep(1500);
                 }
             } catch (Exception ignored) {
             } finally {

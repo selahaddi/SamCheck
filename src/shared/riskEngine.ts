@@ -215,7 +215,7 @@ export function evaluateDeviceRisks(params: {
         severity: 'info',
         title: 'Pil Voltaj Testi Şarjdayken Yapıldı — Sonuç Kesin Değil',
         description:
-          'Stres testinin pil aşamasında USB kablosu takılıydı; şarj akımı voltaj düşüşünü gizler. Kesin pil sonucu için testi tekrar başlatın ve telefon "kabloyu çıkarın" dediğinde kabloyu 25 saniyeliğine çıkarın (sonuçlar kablo geri takılınca aktarılır).',
+          'Stres testinin pil aşamasında USB kablosu takılıydı; şarj akımı voltaj düşüşünü gizler. Kesin pil sonucu için testi tekrar başlatın ve telefon "ÇIKARIN" dediğinde kabloyu çıkarın, telefon titreyip "TEKRAR TAKIN" dediğinde geri takın.',
       });
     }
 

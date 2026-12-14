@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+      - name: Bagimliliklari kur
+        run: npm ci
+        env:
+          # Electron binary is not needed to type-check, test and build
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Tip kontrolu
+        run: |
+          npx tsc -b
+          npx tsc -p tsconfig.electron.json --noEmit
+      - name: Testler
+        run: npx vitest run
+      - name: Derleme
+        run: npm run build
+      - name: Kurulum betigi sozdizimi (Linux)
+        if: runner.os == 'Linux'
+        run: bash -n run.sh
+      - name: Kurulum betigi sozdizimi (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
