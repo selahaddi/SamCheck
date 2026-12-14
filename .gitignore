@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Build outputs (generated automatically on install/start)
+dist/
+dist-electron/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.env
+.env.*
+
+# Keep pre-built signed Companion APK tracked so other machines don't need Android SDK!
+!resources/samcheck-companion.apk

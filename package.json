@@ -1,0 +1,42 @@
+{
+  "name": "samcheck",
+  "version": "2.0.0",
+  "description": "Samsung ikinci el cihaz ekspertiz, ekran orijinalliği ve yardımcı APK donanım analiz uygulaması",
+  "main": "dist-electron/electron/main.js",
+  "bin": {
+    "samcheck": "./bin/samcheck.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/selahaddi/SamCheck.git"
+  },
+  "scripts": {
+    "dev:vite": "vite",
+    "dev:electron": "tsc -p tsconfig.electron.json && electron --no-sandbox .",
+    "dev": "concurrently -k \"npm:dev:vite\" \"wait-on tcp:5173 && ELECTRON_DEV_URL=http://localhost:5173 npm run dev:electron\"",
+    "build:apk": "bash scripts/build-companion-apk.sh",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "tsc -b && vite build && npm run build:electron",
+    "prepare": "npm run build",
+    "start": "node bin/samcheck.js",
+    "cli": "node bin/samcheck.js --cli",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.0.2",
+    "@types/react-dom": "^19.0.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "electron": "^33.2.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8",
+    "wait-on": "^8.0.1"
+  }
+}
