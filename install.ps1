@@ -43,8 +43,8 @@ foreach ($gPath in @(
 Write-Host '[1/5] Git kontrol ediliyor...' -ForegroundColor Yellow
 if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
     if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
-        Write-Host '      Git bulunamadi, winget ile kuruluyor...'
-        & winget.exe install -e --id Git.Git --accept-package-agreements --accept-source-agreements --silent | Out-Null
+        Write-Host '      Git bulunamadi, winget ile kuruluyor (ilk seferde 1 dk surebilir)...'
+        & winget.exe install -e --id Git.Git --accept-package-agreements --accept-source-agreements --disable-interactivity --silent | Out-Null
         foreach ($gPath in @(
             'C:\Program Files\Git\cmd',
             'C:\Program Files (x86)\Git\cmd',
@@ -87,14 +87,21 @@ if ($needNode) {
     $tmpNodeZip = Join-Path $SamCheckHome $nodeZipName
 
     Write-Host "      Node.js $NodeVersion ($arch) indiriliyor..."
-    Invoke-WebRequest -Uri $nodeUrl -OutFile $tmpNodeZip -UseBasicParsing
-    if (Test-Path $NodeDir) { Remove-Item -Recurse -Force $NodeDir }
-    $extractTmp = Join-Path $SamCheckHome 'node_tmp'
-    if (Test-Path $extractTmp) { Remove-Item -Recurse -Force $extractTmp }
-    Expand-Archive -Path $tmpNodeZip -DestinationPath $extractTmp -Force
-    $innerNode = Get-ChildItem -Path $extractTmp -Directory | Select-Object -First 1
-    Move-Item -Path $innerNode.FullName -Destination $NodeDir
-    Remove-Item -Recurse -Force $extractTmp, $tmpNodeZip
+    try {
+        Invoke-WebRequest -Uri $nodeUrl -OutFile $tmpNodeZip -UseBasicParsing -ErrorAction Stop
+        if (Test-Path $NodeDir) { Remove-Item -Recurse -Force $NodeDir -ErrorAction Stop }
+        $extractTmp = Join-Path $SamCheckHome 'node_tmp'
+        if (Test-Path $extractTmp) { Remove-Item -Recurse -Force $extractTmp -ErrorAction Stop }
+        Expand-Archive -Path $tmpNodeZip -DestinationPath $extractTmp -Force -ErrorAction Stop
+        $innerNode = Get-ChildItem -Path $extractTmp -Directory | Select-Object -First 1
+        if (-not $innerNode) { throw 'Node.js arsivi bos cikti.' }
+        Move-Item -Path $innerNode.FullName -Destination $NodeDir -ErrorAction Stop
+        Remove-Item -Recurse -Force $extractTmp, $tmpNodeZip -ErrorAction SilentlyContinue
+    } catch {
+        Write-Host "      HATA: Node.js indirilemedi veya acilamadi: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host '      Internet baglantinizi kontrol edip komutu tekrar calistirin.' -ForegroundColor Yellow
+        return
+    }
     $env:Path = "$NodeDir;$env:Path"
     Write-Host "      Node.js $(& node.exe -v) ve npm.cmd kuruldu." -ForegroundColor Green
 }
@@ -105,13 +112,19 @@ if (-not (Get-Command adb.exe -ErrorAction SilentlyContinue)) {
     $ptUrl = 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip'
     $tmpPtZip = Join-Path $SamCheckHome 'platform-tools.zip'
     Write-Host '      Google Resmi Android ADB indiriliyor...'
-    Invoke-WebRequest -Uri $ptUrl -OutFile $tmpPtZip -UseBasicParsing
-    if (Test-Path (Join-Path $PtDir 'adb.exe')) {
-        & (Join-Path $PtDir 'adb.exe') kill-server 2>$null | Out-Null
+    try {
+        Invoke-WebRequest -Uri $ptUrl -OutFile $tmpPtZip -UseBasicParsing -ErrorAction Stop
+        if (Test-Path (Join-Path $PtDir 'adb.exe')) {
+            & (Join-Path $PtDir 'adb.exe') kill-server 2>$null | Out-Null
+        }
+        if (Test-Path $PtDir) { Remove-Item -Recurse -Force $PtDir -ErrorAction SilentlyContinue }
+        Expand-Archive -Path $tmpPtZip -DestinationPath $SamCheckHome -Force -ErrorAction Stop
+        Remove-Item -Force $tmpPtZip -ErrorAction SilentlyContinue
+    } catch {
+        Write-Host "      HATA: Android ADB indirilemedi veya acilamadi: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host '      Internet baglantinizi kontrol edip komutu tekrar calistirin.' -ForegroundColor Yellow
+        return
     }
-    if (Test-Path $PtDir) { Remove-Item -Recurse -Force $PtDir -ErrorAction SilentlyContinue }
-    Expand-Archive -Path $tmpPtZip -DestinationPath $SamCheckHome -Force
-    Remove-Item -Force $tmpPtZip -ErrorAction SilentlyContinue
     $env:Path = "$PtDir;$env:Path"
     Write-Host "      ADB kuruldu: $PtDir\adb.exe" -ForegroundColor Green
 } else {
@@ -120,6 +133,8 @@ if (-not (Get-Command adb.exe -ErrorAction SilentlyContinue)) {
 
 # 4. Download / Update SamCheck & Build
 Write-Host '[4/5] SamCheck indiriliyor ve hazirlaniyor...' -ForegroundColor Yellow
+# Close any running SamCheck Electron instance first so locked files don't break updates/npm install
+Get-Process -Name electron -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $needBuild = $false
 $repoReady = $false
 
@@ -150,14 +165,21 @@ if (Get-Command git.exe -ErrorAction SilentlyContinue) {
 if (-not $repoReady) {
     Write-Host '      GitHub ZIP paketi indiriliyor...'
     $tmpSrcZip = Join-Path $SamCheckHome 'samcheck-main.zip'
-    Invoke-WebRequest -Uri $ZipUrl -OutFile $tmpSrcZip -UseBasicParsing
-    if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
-    $srcTmp = Join-Path $SamCheckHome 'src_tmp'
-    if (Test-Path $srcTmp) { Remove-Item -Recurse -Force $srcTmp }
-    Expand-Archive -Path $tmpSrcZip -DestinationPath $srcTmp -Force
-    $innerApp = Get-ChildItem -Path $srcTmp -Directory | Select-Object -First 1
-    Move-Item -Path $innerApp.FullName -Destination $AppDir
-    Remove-Item -Recurse -Force $srcTmp, $tmpSrcZip -ErrorAction SilentlyContinue
+    try {
+        Invoke-WebRequest -Uri $ZipUrl -OutFile $tmpSrcZip -UseBasicParsing -ErrorAction Stop
+        if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir -ErrorAction Stop }
+        $srcTmp = Join-Path $SamCheckHome 'src_tmp'
+        if (Test-Path $srcTmp) { Remove-Item -Recurse -Force $srcTmp -ErrorAction Stop }
+        Expand-Archive -Path $tmpSrcZip -DestinationPath $srcTmp -Force -ErrorAction Stop
+        $innerApp = Get-ChildItem -Path $srcTmp -Directory | Select-Object -First 1
+        if (-not $innerApp) { throw 'SamCheck ZIP arsivi bos cikti.' }
+        Move-Item -Path $innerApp.FullName -Destination $AppDir -ErrorAction Stop
+        Remove-Item -Recurse -Force $srcTmp, $tmpSrcZip -ErrorAction SilentlyContinue
+    } catch {
+        Write-Host "      HATA: SamCheck kaynak paketi indirilemedi veya acilamadi: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host '      Internet baglantinizi kontrol edip komutu tekrar calistirin.' -ForegroundColor Yellow
+        return
+    }
     $needBuild = $true
 }
 
@@ -206,6 +228,7 @@ if ($needBuild) {
         if (-not (Test-Path $elExePath)) {
             Write-Host '      Electron masaustu motoru indiriliyor (ilk sefer ~25 sn)...'
             $env:ELECTRON_SKIP_BINARY_DOWNLOAD = $null
+            if (Test-Path $elDistDir) { Remove-Item -Recurse -Force $elDistDir -ErrorAction SilentlyContinue }
             if (Test-Path $electronPathTxt) { Remove-Item -Force $electronPathTxt -ErrorAction SilentlyContinue }
             if (Test-Path $elInstallJs) {
                 & node.exe $elInstallJs
@@ -216,19 +239,24 @@ if ($needBuild) {
         # download the official Electron Windows release ZIP directly from GitHub!
         if (-not (Test-Path $elExePath)) {
             Write-Host '      Resmi Electron Windows paketi dogrudan indiriliyor (~110 MB)...' -ForegroundColor Yellow
-            $elPkgJson = Get-Content (Join-Path $elDir 'package.json') -Raw | ConvertFrom-Json
-            $elVer = $elPkgJson.version
-            $elArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'x64' }
-            $elZipUrl = "https://github.com/electron/electron/releases/download/v$elVer/electron-v$elVer-win32-$elArch.zip"
-            $elTmpZip = Join-Path $SamCheckHome "electron-v$elVer-win32-$elArch.zip"
+            try {
+                $elPkgJson = Get-Content (Join-Path $elDir 'package.json') -Raw | ConvertFrom-Json
+                $elVer = $elPkgJson.version
+                $elArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'x64' }
+                $elZipUrl = "https://github.com/electron/electron/releases/download/v$elVer/electron-v$elVer-win32-$elArch.zip"
+                $elTmpZip = Join-Path $SamCheckHome "electron-v$elVer-win32-$elArch.zip"
 
-            Invoke-WebRequest -Uri $elZipUrl -OutFile $elTmpZip -UseBasicParsing
-            Get-Process -Name electron -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-            if (Test-Path $elDistDir) { Remove-Item -Recurse -Force $elDistDir -ErrorAction SilentlyContinue }
-            New-Item -ItemType Directory -Force -Path $elDistDir | Out-Null
-            Expand-Archive -Path $elTmpZip -DestinationPath $elDistDir -Force
-            Remove-Item -Force $elTmpZip -ErrorAction SilentlyContinue
-            [System.IO.File]::WriteAllText($electronPathTxt, 'electron.exe')
+                Invoke-WebRequest -Uri $elZipUrl -OutFile $elTmpZip -UseBasicParsing -ErrorAction Stop
+                Get-Process -Name electron -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                if (Test-Path $elDistDir) { Remove-Item -Recurse -Force $elDistDir -ErrorAction SilentlyContinue }
+                New-Item -ItemType Directory -Force -Path $elDistDir | Out-Null
+                Expand-Archive -Path $elTmpZip -DestinationPath $elDistDir -Force -ErrorAction Stop
+                Remove-Item -Force $elTmpZip -ErrorAction SilentlyContinue
+                [System.IO.File]::WriteAllText($electronPathTxt, 'electron.exe')
+            } catch {
+                Write-Host "      HATA: Resmi Electron paketi indirilemedi: $($_.Exception.Message)" -ForegroundColor Red
+                return
+            }
         }
 
         if (-not (Test-Path $elExePath)) {
@@ -256,6 +284,7 @@ Write-Host '[5/5] Masaustu kisayolu ve terminal komutu olusturuluyor...' -Foregr
 $cmdPath = Join-Path $BinDir 'samcheck.cmd'
 $cmdContent = @'
 @echo off
+chcp 65001 >nul
 set "SC_HOME=%~dp0.."
 set "PATH=%SC_HOME%\node;%SC_HOME%\platform-tools;%PATH%"
 node.exe "%SC_HOME%\app\bin\samcheck.js" %*
