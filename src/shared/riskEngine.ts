@@ -1,4 +1,5 @@
 import {
+  BtkVerificationStatus,
   CompanionApkTelemetry,
   DeviceBattery,
   DeviceDisplayHardware,
@@ -13,6 +14,14 @@ import {
 } from './types';
 
 export const EDEVLET_IMEI_URL = 'https://www.turkiye.gov.tr/imei-sorgulama';
+
+export const BTK_STATUS_LABELS: Record<BtkVerificationStatus, string> = {
+  unchecked: 'Henüz Sorgulanmadı',
+  registered_tr: 'Kayıtlı (İthalat / Resmi TR)',
+  registered_passport: 'Kayıtlı (Yolcu Beraberi / Pasaport)',
+  unregistered: 'Kayıt Dışı / Geçici Süreli',
+  cloned_or_blacklisted: 'Klonlanmış / Çalıntı / İptal!',
+};
 
 const CRITICAL_PHYSICAL_IDS = new Set([
   'amoled-black-burnin',
@@ -31,6 +40,7 @@ export function evaluateDeviceRisks(params: {
   displayHardware: DeviceDisplayHardware;
   physicalChecks?: PhysicalCheckItem[];
   apkTelemetry?: CompanionApkTelemetry | null;
+  btkStatus?: BtkVerificationStatus;
   referenceDate?: Date;
 }): {
   findings: SmartRiskFinding[];
@@ -47,6 +57,7 @@ export function evaluateDeviceRisks(params: {
     displayHardware,
     physicalChecks = [],
     apkTelemetry = null,
+    btkStatus = 'unchecked',
     referenceDate = new Date(),
   } = params;
   const findings: SmartRiskFinding[] = [];
@@ -199,6 +210,44 @@ export function evaluateDeviceRisks(params: {
       title: 'Modem / Anabant Sürümü Okunamıyor (Bilinmiyor)',
       description:
         'Cihazın şebeke modemi (Baseband) sürümü boş veya bilinmiyor dönüyor. Anakart şebeke arızası veya hatalı IMEI yazılımı riski için mutlaka SIM kart takıp arama testi yapın.',
+    });
+  }
+
+  // 2c. BTK / e-Devlet User-Verified IMEI Registration Status
+  if (btkStatus === 'cloned_or_blacklisted') {
+    score -= 50;
+    findings.push({
+      id: 'btk-imei-blacklisted',
+      severity: 'critical',
+      title: 'BTK / e-Devlet: Klonlanmış, Çalıntı veya İptal Edilmiş IMEI!',
+      description:
+        'e-Devlet sorgusunda bu IMEI numarasının klonlandığı, çalıntı bildirimi aldığı veya BTK tarafından kapatıldığı işaretlendi. Bu cihaz Türkiye şebekelerinde kullanılamaz ve hukuki risk taşır.',
+    });
+  } else if (btkStatus === 'unregistered') {
+    score -= 20;
+    findings.push({
+      id: 'btk-imei-unregistered',
+      severity: 'warning',
+      title: 'BTK / e-Devlet: Kayıt Dışı IMEI (Şebeke Kapanma Riski)',
+      description:
+        'e-Devlet sorgusunda cihazın kayıt dışı olduğu doğrulandı. Kayıtsız cihazlar yıl içinde yalnızca sınırlı süre şebeke alır; yüksek IMEI kayıt harcı gerektirir.',
+    });
+  } else if (btkStatus === 'registered_passport') {
+    score -= 8;
+    findings.push({
+      id: 'btk-imei-passport',
+      severity: 'warning',
+      title: 'BTK / e-Devlet: Yolcu Beraberi (Pasaport) Kayıtlı IMEI',
+      description:
+        'Pasaport kayıtlı cihazlar kayıt tarihinden itibaren 3 takvim yılı boyunca yalnızca pasaport sahibinin kendi adına kayıtlı SIM kartlarıyla şebeke alır. Başka kişinin hattıyla çalışmaz!',
+    });
+  } else if (btkStatus === 'registered_tr') {
+    findings.push({
+      id: 'btk-imei-verified-tr',
+      severity: 'good',
+      title: 'BTK / e-Devlet: Resmi İthalat Kayıtlı IMEI Doğrulandı',
+      description:
+        'e-Devlet sorgusunda cihazın IMEI numarasının ithalat yoluyla resmi kayıtlı olduğu kullanıcı tarafından teyit edildi.',
     });
   }
 
@@ -506,7 +555,8 @@ export function evaluateDeviceRisks(params: {
 export function recomputeReportWithPhysicalChecks(
   baseReport: DeviceInspectionReport,
   physicalChecks: PhysicalCheckItem[],
-  apkTelemetry?: CompanionApkTelemetry | null
+  apkTelemetry?: CompanionApkTelemetry | null,
+  btkStatus: BtkVerificationStatus = 'unchecked'
 ): DeviceInspectionReport {
   const evaluation = evaluateDeviceRisks({
     identity: baseReport.identity,
@@ -517,6 +567,7 @@ export function recomputeReportWithPhysicalChecks(
     displayHardware: baseReport.displayHardware,
     physicalChecks,
     apkTelemetry: apkTelemetry ?? null,
+    btkStatus,
     referenceDate: new Date(baseReport.inspectedAtIso),
   });
 

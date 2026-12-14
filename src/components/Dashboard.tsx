@@ -24,15 +24,16 @@ import {
   Thermometer,
 } from 'lucide-react';
 import {
+  BtkVerificationStatus,
   ChecklistStatus,
   CompanionApkTelemetry,
   DeviceInspectionReport,
   PhysicalCheckItem,
+  SidebarTabId,
 } from '../shared/types';
-import { EDEVLET_IMEI_URL } from '../shared/riskEngine';
+import { BTK_STATUS_LABELS, EDEVLET_IMEI_URL } from '../shared/riskEngine';
 import { validateImeiLuhn } from '../shared/samsungDatabase';
-import { openExternalLink } from '../lib/bridge';
-import { PhysicalChecklist } from './PhysicalChecklist';
+import { openExternalLink, openIntegratedEdevletWindow } from '../lib/bridge';
 import { formatTurkishDateTime } from './ReportSheet';
 
 interface DashboardProps {
@@ -49,8 +50,11 @@ interface DashboardProps {
   justSavedHistory?: boolean;
   imei1: string;
   imei2: string;
+  btkStatus: BtkVerificationStatus;
   onUpdateImei1: (val: string) => void;
   onUpdateImei2: (val: string) => void;
+  onUpdateBtkStatus: (status: BtkVerificationStatus) => void;
+  onNavigateTab: (tab: SidebarTabId) => void;
   physicalChecks: PhysicalCheckItem[];
   expertNote: string;
   onUpdateCheckStatus: (id: string, status: ChecklistStatus) => void;
@@ -60,8 +64,6 @@ interface DashboardProps {
 
 export const Dashboard: React.FC<DashboardProps> = ({
   report,
-  companionInstalled,
-  apkTelemetry,
   isRefreshing,
   onRefresh,
   onOpenReportModal,
@@ -72,13 +74,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
   justSavedHistory = false,
   imei1,
   imei2,
+  btkStatus,
   onUpdateImei1,
   onUpdateImei2,
+  onUpdateBtkStatus,
+  onNavigateTab,
   physicalChecks,
-  expertNote,
-  onUpdateCheckStatus,
-  onUpdateExpertNote,
-  onResetChecks,
 }) => {
   const [copiedSerial, setCopiedSerial] = useState(false);
   const [imei1Blurred, setImei1Blurred] = useState(false);
@@ -243,9 +244,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <span>Ekspertiz Raporu / PDF</span>
             </button>
 
+            <button
+              type="button"
+              className="btn btn-outline-accent btn-sm"
+              onClick={() => onNavigateTab('verification')}
+            >
+              <ShieldCheck size={15} />
+              <span>3uTools Doğrulama Tablosu</span>
+            </button>
+
             {onSaveToHistory && !isHistoryView && (
-              <button type="button" className="btn btn-secondary" onClick={onSaveToHistory}>
-                {justSavedHistory ? <BookmarkCheck size={16} /> : <BookmarkPlus size={16} />}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={onSaveToHistory}>
+                {justSavedHistory ? <BookmarkCheck size={15} /> : <BookmarkPlus size={15} />}
                 <span>{justSavedHistory ? 'Geçmişe Kaydedildi' : 'Geçmişe Kaydet'}</span>
               </button>
             )}
@@ -253,11 +263,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
             {!report.isDemo && !isHistoryView && (
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="btn btn-ghost btn-sm"
                 onClick={onRefresh}
                 disabled={isRefreshing}
               >
-                <RefreshCw size={16} className={isRefreshing ? 'spin' : ''} />
+                <RefreshCw size={15} className={isRefreshing ? 'spin' : ''} />
                 <span>Verileri Yenile</span>
               </button>
             )}
@@ -304,7 +314,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <button
                     type="button"
                     className="btn btn-outline-accent finding-action-btn"
-                    onClick={() => openExternalLink(finding.actionUrl!)}
+                    onClick={() =>
+                      finding.actionUrl === EDEVLET_IMEI_URL
+                        ? openIntegratedEdevletWindow(imei1)
+                        : openExternalLink(finding.actionUrl!)
+                    }
                   >
                     <span>{finding.actionLabel}</span>
                     <ExternalLink size={15} />
@@ -569,6 +583,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 )}
               </div>
             </div>
+            <div className="btk-inline-row">
+              <label htmlFor="overview-btk-select">BTK / e-Devlet Sonucu:</label>
+              <select
+                id="overview-btk-select"
+                className="demo-select"
+                value={btkStatus}
+                disabled={isHistoryView}
+                onChange={(e) => onUpdateBtkStatus(e.target.value as BtkVerificationStatus)}
+              >
+                {(Object.keys(BTK_STATUS_LABELS) as BtkVerificationStatus[]).map((k) => (
+                  <option key={k} value={k}>
+                    {BTK_STATUS_LABELS[k]}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="card-footer-note">
@@ -576,9 +606,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <button
               type="button"
               className="inline-link-btn"
-              onClick={() => openExternalLink(EDEVLET_IMEI_URL)}
+              onClick={() => openIntegratedEdevletWindow(imei1)}
             >
-              <span>e-Devlet IMEI Sorgula</span>
+              <span>Yerleşik e-Devlet Penceresini Aç</span>
               <ExternalLink size={13} />
             </button>
           </div>
@@ -872,19 +902,58 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </section>
       </div>
 
-      {/* Forced Hardware Tests & Physical Checklist */}
-      <PhysicalChecklist
-        items={physicalChecks}
-        expertNote={expertNote}
-        isDemo={report.isDemo || isHistoryView}
-        hasBarometer={report.displayHardware.hasBarometer}
-        companionInstalled={companionInstalled}
-        apkTelemetry={apkTelemetry}
-        onUpdateStatus={onUpdateCheckStatus}
-        onUpdateNote={onUpdateExpertNote}
-        onReset={onResetChecks}
-        onRefreshDevice={onRefresh}
-      />
+      {/* Quick Shortcuts Strip to Dedicated 3uTools Pro Tabs */}
+      <section className="pro-shortcuts-grid">
+        <button
+          type="button"
+          className="pro-shortcut-card"
+          onClick={() => onNavigateTab('tests')}
+        >
+          <div>
+            <strong>8 Adımlı APK Donanım Testleri</strong>
+            <span>
+              {physicalChecks.filter((c) => c.status !== 'unchecked').length}/{physicalChecks.length}{' '}
+              Tamamlandı • Ekran, 10 Parmak, Sensör, Hoparlör, Mikrofon, Vakum
+            </span>
+          </div>
+          <span className="demo-try-link">Testlere Git &rarr;</span>
+        </button>
+
+        <button
+          type="button"
+          className="pro-shortcut-card"
+          onClick={() => onNavigateTab('battery')}
+        >
+          <div>
+            <strong>Detaylı Batarya &amp; Voltaj Analizi</strong>
+            <span>
+              {report.battery.voltageMv
+                ? `${(report.battery.voltageMv / 1000).toFixed(2)} V`
+                : 'Canlı Voltaj'}{' '}
+              •{' '}
+              {report.battery.designCapacityMah
+                ? `${report.battery.designCapacityMah} mAh`
+                : 'Kapasite'}{' '}
+              • Döngü &amp; Isı Grafiği
+            </span>
+          </div>
+          <span className="demo-try-link">İncele &rarr;</span>
+        </button>
+
+        <button
+          type="button"
+          className="pro-shortcut-card"
+          onClick={() => onNavigateTab('toolbox')}
+        >
+          <div>
+            <strong>Araç Kutusu &amp; e-Devlet Merkezi</strong>
+            <span>
+              Uygulama içi e-Devlet, Ekran Görüntüsü, Gizli Root Tarama, Servis Kodları
+            </span>
+          </div>
+          <span className="demo-try-link">Aç &rarr;</span>
+        </button>
+      </section>
     </div>
   );
 };

@@ -20,6 +20,7 @@ import {
   parseDfDataOutput,
   parseDisplayHardwareForensics,
   parseGetpropOutput,
+  parseImeiFromParcelOutput,
   parseSysfsBatteryFallback,
   selectTargetAdbDevice,
 } from '../../electron/adbService';
@@ -283,5 +284,35 @@ describe('SamCheck Smart Risk Engine & Demo Scenarios', () => {
     expect(secEval.verdict).toBe('risky');
     expect(secEval.findings.some((f) => f.id === 'selinux-permissive')).toBe(true);
     expect(secEval.findings.some((f) => f.id === 'knox-guard-mdm-lock')).toBe(true);
+  });
+
+  it('parses deep battery voltage/current/design capacity, iphonesubinfo IMEI parcel, and BTK risk statuses', () => {
+    const deepBat = parseBatteryDumpsys(
+      'level: 78\ntemperature: 312\nvoltage: 4185\nCharge counter: 3745000\ntechnology: Li-ion\n'
+    );
+    expect(deepBat.voltageMv).toBe(4185);
+    expect(deepBat.chargeCounterMah).toBe(3745);
+    expect(deepBat.technology).toBe('Li-ion');
+
+    const sysfsDeep = parseSysfsBatteryFallback('ASOC=95\nCYCLE=120\nCURR=495000\nDESIGN=5000000\n');
+    expect(sysfsDeep.currentMa).toBe(495);
+    expect(sysfsDeep.designCapacityMah).toBe(5000);
+
+    const parcelOut = `Result: Parcel(
+  0x00000000: 00000000 0000000f 00390034 00310030 '........4.9.0.1.'
+  0x00000010: 00340035 00300032 00320033 00370033 '5.4.2.0.3.2.3.7.'
+  0x00000020: 00310035 00000038                   '5.1.8...        ')`;
+    expect(parseImeiFromParcelOutput(parcelOut)).toBe('490154203237518');
+    expect(parseImeiFromParcelOutput('Permission Denial: getDeviceId')).toBeNull();
+
+    const clean = createDemoReport('clean-tr-s24u');
+    const cloned = recomputeReportWithPhysicalChecks(clean, DEFAULT_PHYSICAL_CHECKS, null, 'cloned_or_blacklisted');
+    expect(cloned.verdict).toBe('risky');
+    expect(cloned.score).toBeLessThanOrEqual(50);
+    expect(cloned.findings.some((f) => f.id === 'btk-imei-blacklisted')).toBe(true);
+
+    const verifiedTr = recomputeReportWithPhysicalChecks(clean, DEFAULT_PHYSICAL_CHECKS, null, 'registered_tr');
+    expect(verifiedTr.verdict).toBe('clean');
+    expect(verifiedTr.findings.some((f) => f.id === 'btk-imei-verified-tr')).toBe(true);
   });
 });

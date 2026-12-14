@@ -57,6 +57,47 @@ export interface DeviceSecurity {
   vbmetaUnlocked?: boolean | null;
 }
 
+export type BtkVerificationStatus =
+  | 'unchecked'
+  | 'registered_tr'
+  | 'registered_passport'
+  | 'unregistered'
+  | 'cloned_or_blacklisted';
+
+export type SidebarTabId =
+  | 'overview'
+  | 'verification'
+  | 'battery'
+  | 'tests'
+  | 'toolbox'
+  | 'history';
+
+export type ToolboxActionType =
+  | 'open_software_dialer'
+  | 'open_battery_settings'
+  | 'reboot_normal'
+  | 'reboot_recovery'
+  | 'reboot_download';
+
+export interface DeviceScreenshotResult {
+  ok: boolean;
+  dataUrl?: string;
+  error?: string;
+}
+
+export interface InstalledAppInfo {
+  packageName: string;
+  suspiciousReason?: string;
+}
+
+export interface PackageScanResult {
+  ok: boolean;
+  totalCount: number;
+  suspiciousApps: InstalledAppInfo[];
+  apps: InstalledAppInfo[];
+  error?: string;
+}
+
 export interface DeviceBattery {
   healthPercent: number | null;
   healthStatusLabel: string;
@@ -68,6 +109,11 @@ export interface DeviceBattery {
   chargingSource: string;
   calibrationDateLabel?: string | null;
   fakeBatteryFlag?: boolean | null;
+  voltageMv?: number | null;
+  currentMa?: number | null;
+  designCapacityMah?: number | null;
+  chargeCounterMah?: number | null;
+  technology?: string | null;
 }
 
 export interface DeviceStorage {
@@ -245,6 +291,7 @@ export interface SavedInspectionHistoryEntry {
   serialNumber: string;
   imei1: string;
   imei2: string;
+  btkStatus?: BtkVerificationStatus;
   verdict: OverallVerdict;
   verdictTitle: string;
   score: number;

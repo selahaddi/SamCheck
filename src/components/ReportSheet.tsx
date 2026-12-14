@@ -1,9 +1,11 @@
 import React from 'react';
 import {
+  BtkVerificationStatus,
   CompanionApkTelemetry,
   DeviceInspectionReport,
   PhysicalCheckItem,
 } from '../shared/types';
+import { BTK_STATUS_LABELS } from '../shared/riskEngine';
 
 interface ReportSheetProps {
   report: DeviceInspectionReport;
@@ -12,6 +14,7 @@ interface ReportSheetProps {
   apkTelemetry?: CompanionApkTelemetry | null;
   imei1?: string;
   imei2?: string;
+  btkStatus?: BtkVerificationStatus;
 }
 
 export function formatTurkishDateTime(iso: string): string {
@@ -33,6 +36,7 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
   apkTelemetry,
   imei1 = '',
   imei2 = '',
+  btkStatus = 'unchecked',
 }) => {
   const checkedPhysical = physicalChecks.filter((item) => item.status !== 'unchecked');
   const dh = report.displayHardware;
@@ -128,6 +132,20 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
                 <dd className="mono">{displayImei2}</dd>
               </div>
             )}
+            <div>
+              <dt>BTK / e-Devlet Kayıt Durumu</dt>
+              <dd
+                className={
+                  btkStatus === 'registered_tr'
+                    ? 'r-good'
+                    : btkStatus === 'cloned_or_blacklisted' || btkStatus === 'unregistered'
+                    ? 'r-bad'
+                    : 'r-muted'
+                }
+              >
+                {BTK_STATUS_LABELS[btkStatus]}
+              </dd>
+            </div>
           </dl>
         </section>
 
@@ -248,7 +266,7 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
               </div>
             )}
             <div>
-              <dt>Anlık Şarj / Sıcaklık</dt>
+              <dt>Anlık Şarj / Sıcaklık / Voltaj</dt>
               <dd
                 className={
                   report.battery.temperatureCelsius !== null &&
@@ -261,6 +279,7 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
                 {report.battery.temperatureCelsius !== null
                   ? `${report.battery.temperatureCelsius.toFixed(1)} °C`
                   : 'Okunamadı'}
+                {report.battery.voltageMv ? ` • ${(report.battery.voltageMv / 1000).toFixed(2)}V` : ''}
               </dd>
             </div>
             <div>

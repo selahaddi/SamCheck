@@ -9,9 +9,13 @@ import {
   ConnectedAdbDevice,
   DeviceDisplayHardware,
   DeviceInspectionReport,
+  DeviceScreenshotResult,
   ForcedActionResult,
   ForcedTestActionType,
+  InstalledAppInfo,
+  PackageScanResult,
   ScreenOriginalityVerdict,
+  ToolboxActionType,
 } from '../src/shared/types';
 import {
   classifyBatteryHealthLabel,
@@ -22,6 +26,7 @@ import {
   inferMarketingStorageGb,
   lookupModelSpec,
   resolveMarketingName,
+  validateImeiLuhn,
 } from '../src/shared/samsungDatabase';
 import { buildInspectionReport } from '../src/shared/riskEngine';
 import {
@@ -113,6 +118,10 @@ export function parseBatteryDumpsys(raw: string): {
   chargingSource: string;
   calibrationDateLabel: string | null;
   fakeBatteryFlag: boolean | null;
+  voltageMv: number | null;
+  currentMa: number | null;
+  chargeCounterMah: number | null;
+  technology: string | null;
 } {
   const getVal = (key: string): string | null => {
     const re = new RegExp(`^\\s*${key}:\\s*(.+)$`, 'mi');
@@ -165,6 +174,34 @@ export function parseBatteryDumpsys(raw: string): {
     }
   }
 
+  const voltageRaw = getVal('voltage');
+  let voltageMv: number | null = null;
+  if (voltageRaw !== null) {
+    const vNum = parseInt(voltageRaw, 10);
+    if (!Number.isNaN(vNum) && vNum > 0) {
+      voltageMv = vNum > 100000 ? Math.round(vNum / 1000) : vNum;
+    }
+  }
+
+  const ccRaw = getVal('Charge counter');
+  let chargeCounterMah: number | null = null;
+  if (ccRaw !== null) {
+    const ccNum = parseInt(ccRaw, 10);
+    if (!Number.isNaN(ccNum) && ccNum > 0) {
+      chargeCounterMah = ccNum > 50000 ? Math.round(ccNum / 1000) : ccNum;
+    }
+  }
+
+  const currentRaw = getVal('current now') ?? getVal('current_now');
+  let currentMa: number | null = null;
+  if (currentRaw !== null) {
+    const cNum = parseInt(currentRaw, 10);
+    if (!Number.isNaN(cNum)) {
+      currentMa = Math.abs(cNum) > 10000 ? Math.round(cNum / 1000) : cNum;
+    }
+  }
+
+  const technology = getVal('technology');
   const llbCalRaw = getVal('LLB CAL');
   const calibrationDateLabel = formatYyyyMmDdTurkish(llbCalRaw);
 
@@ -191,15 +228,38 @@ export function parseBatteryDumpsys(raw: string): {
     chargingSource,
     calibrationDateLabel,
     fakeBatteryFlag,
+    voltageMv,
+    currentMa,
+    chargeCounterMah,
+    technology,
   };
+}
+
+export function parseImeiFromParcelOutput(raw: string): string | null {
+  if (!raw || /Permission Denial|SecurityException|error/i.test(raw)) return null;
+  const quotedChunks = [...raw.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const joined = quotedChunks.join('').replace(/[^0-9]/g, '');
+  if (joined.length >= 15) {
+    const candidate = joined.slice(0, 15);
+    if (validateImeiLuhn(candidate).valid) return candidate;
+  }
+  const plainMatch = raw.match(/\b(\d{15})\b/);
+  if (plainMatch && validateImeiLuhn(plainMatch[1]).valid) {
+    return plainMatch[1];
+  }
+  return null;
 }
 
 export function parseSysfsBatteryFallback(raw: string): {
   healthPercent: number | null;
   cycleCount: number | null;
+  currentMa: number | null;
+  designCapacityMah: number | null;
 } {
   let healthPercent: number | null = null;
   let cycleCount: number | null = null;
+  let currentMa: number | null = null;
+  let designCapacityMah: number | null = null;
   for (const line of raw.split('\n')) {
     const trimmed = line.trim();
     if (trimmed.startsWith('ASOC=')) {
@@ -212,9 +272,19 @@ export function parseSysfsBatteryFallback(raw: string): {
       if (!Number.isNaN(val) && val >= 0) {
         cycleCount = val;
       }
+    } else if (trimmed.startsWith('CURR=')) {
+      const val = parseInt(trimmed.slice(5).trim(), 10);
+      if (!Number.isNaN(val)) {
+        currentMa = Math.abs(val) > 10000 ? Math.round(val / 1000) : val;
+      }
+    } else if (trimmed.startsWith('DESIGN=')) {
+      const val = parseInt(trimmed.slice(7).trim(), 10);
+      if (!Number.isNaN(val) && val > 500) {
+        designCapacityMah = val > 20000 ? Math.round(val / 1000) : val;
+      }
     }
   }
-  return { healthPercent, cycleCount };
+  return { healthPercent, cycleCount, currentMa, designCapacityMah };
 }
 
 export function parseDfDataOutput(raw: string): {
@@ -913,24 +983,43 @@ async function pollConnectedSamsungDeviceInternal(
 
     let healthPercent = batParsed.healthPercent;
     let cycleCount = batParsed.cycleCount;
-    if (healthPercent === null || cycleCount === null) {
-      const sysfsOut = await runAdbSafe(
+    let currentMa = batParsed.currentMa;
+    let designCapacityMah: number | null = null;
+
+    // Always read extra Samsung battery sysfs + attempt non-intrusive IMEI1/IMEI2 lookup
+    const [sysfsOut, rawImei1, rawImei2] = await Promise.all([
+      runAdbSafe(
         [
           '-s',
           adbSerial,
           'shell',
-          'echo "ASOC=$(cat /sys/class/power_supply/battery/fg_asoc 2>/dev/null || true)"; echo "CYCLE=$(cat /sys/class/power_supply/battery/battery_cycle 2>/dev/null || true)"',
+          'echo "ASOC=$(cat /sys/class/power_supply/battery/fg_asoc 2>/dev/null || true)"; echo "CYCLE=$(cat /sys/class/power_supply/battery/battery_cycle 2>/dev/null || true)"; echo "CURR=$(cat /sys/class/power_supply/battery/current_now 2>/dev/null || true)"; echo "DESIGN=$(cat /sys/class/power_supply/battery/charge_full_design /sys/class/power_supply/battery/fg_fullcapnom 2>/dev/null | head -n 1 || true)"',
         ],
         ''
-      );
-      const fallback = parseSysfsBatteryFallback(sysfsOut);
-      if (healthPercent === null && fallback.healthPercent !== null) {
-        healthPercent = fallback.healthPercent;
-      }
-      if (cycleCount === null && fallback.cycleCount !== null) {
-        cycleCount = fallback.cycleCount;
-      }
+      ),
+      runAdbSafe(['-s', adbSerial, 'shell', 'service call iphonesubinfo 1 2>/dev/null || true'], '', 2500),
+      runAdbSafe(['-s', adbSerial, 'shell', 'service call iphonesubinfo 3 i32 2 2>/dev/null || true'], '', 2500),
+    ]);
+
+    const fallback = parseSysfsBatteryFallback(sysfsOut);
+    if (healthPercent === null && fallback.healthPercent !== null) {
+      healthPercent = fallback.healthPercent;
     }
+    if (cycleCount === null && fallback.cycleCount !== null) {
+      cycleCount = fallback.cycleCount;
+    }
+    if (currentMa === null && fallback.currentMa !== null) {
+      currentMa = fallback.currentMa;
+    }
+    if (fallback.designCapacityMah !== null) {
+      designCapacityMah = fallback.designCapacityMah;
+    }
+
+    const imei1 =
+      parseImeiFromParcelOutput(rawImei1) ||
+      (props['ril.imei'] && validateImeiLuhn(props['ril.imei']).valid ? props['ril.imei'] : null);
+    const imei2Raw = parseImeiFromParcelOutput(rawImei2);
+    const imei2 = imei2Raw && imei2Raw !== imei1 ? imei2Raw : null;
 
     const storage = parseDfDataOutput(rawDf);
     const displayHardware = parseDisplayHardwareForensics({
@@ -955,6 +1044,8 @@ async function pollConnectedSamsungDeviceInternal(
         manufactureYear: mfg.year,
         manufactureMonth: mfg.month,
         ...originInfo,
+        imei1,
+        imei2,
         basebandVersion,
         imeiCertStatus,
       },
@@ -987,6 +1078,11 @@ async function pollConnectedSamsungDeviceInternal(
         chargingSource: batParsed.chargingSource,
         calibrationDateLabel: batParsed.calibrationDateLabel,
         fakeBatteryFlag: batParsed.fakeBatteryFlag,
+        voltageMv: batParsed.voltageMv,
+        currentMa,
+        designCapacityMah,
+        chargeCounterMah: batParsed.chargeCounterMah,
+        technology: batParsed.technology,
       },
       storage,
       displayHardware,
@@ -1219,6 +1315,138 @@ export async function runForcedHardwareTest(
         err instanceof Error
           ? `APK test komutu çalıştırılamadı: ${err.message}`
           : 'İşlem başlatılamadı.',
+    };
+  }
+}
+
+export async function captureDeviceScreenshot(): Promise<DeviceScreenshotResult> {
+  const serial = activeSerialForTests;
+  if (!serial) {
+    return { ok: false, error: 'Ekran görüntüsü almak için USB ile gerçek cihaz bağlı olmalıdır.' };
+  }
+  try {
+    const adbBin = resolveAdbExecutable();
+    const { stdout } = await execFileAsync(adbBin, ['-s', serial, 'exec-out', 'screencap', '-p'], {
+      timeout: 12000,
+      maxBuffer: 25 * 1024 * 1024,
+      encoding: 'buffer',
+      windowsHide: true,
+    });
+    if (!stdout || stdout.length < 100) {
+      return { ok: false, error: 'Telefondan ekran görüntüsü verisi alınamadı (ekran kilitli olabilir).' };
+    }
+    return {
+      ok: true,
+      dataUrl: `data:image/png;base64,${stdout.toString('base64')}`,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? `Ekran görüntüsü alınamadı: ${err.message}` : 'Ekran görüntüsü alınamadı.',
+    };
+  }
+}
+
+const SUSPICIOUS_PACKAGE_RULES: Array<{ pattern: RegExp; reason: string }> = [
+  { pattern: /magisk/i, reason: 'Magisk (Root yöneticisi)' },
+  { pattern: /kernelsu|weishu\.kernelsu/i, reason: 'KernelSU (Çekirdek seviyesi root)' },
+  { pattern: /apatch/i, reason: 'APatch (Root aracı)' },
+  { pattern: /lsposed|edxposed|xposed/i, reason: 'LSPosed / Xposed (Sistem kanca/modül aracı)' },
+  { pattern: /hidemyapplist|hma/i, reason: 'Hide My Applist (Root gizleme aracı)' },
+  { pattern: /luckypatcher|chelpus/i, reason: 'Lucky Patcher (Uygulama yamama aracı)' },
+  { pattern: /supersu|kingroot|kingoroot/i, reason: 'Eski Root yöneticisi' },
+  { pattern: /fakegps|mocklocation|lexa\.fakegps/i, reason: 'Sahte Konum (Fake GPS) aracı' },
+  { pattern: /frida/i, reason: 'Frida (Uygulama enjeksiyon aracı)' },
+];
+
+export async function scanInstalledPackages(): Promise<PackageScanResult> {
+  const serial = activeSerialForTests;
+  if (!serial) {
+    return {
+      ok: false,
+      totalCount: 0,
+      suspiciousApps: [],
+      apps: [],
+      error: 'Uygulama taraması için USB ile gerçek cihaz bağlı olmalıdır.',
+    };
+  }
+  try {
+    const out = await runAdb(['-s', serial, 'shell', 'pm', 'list', 'packages', '-3'], 10000);
+    const pkgNames = out
+      .split('\n')
+      .map((l) => l.trim().replace(/^package:/, ''))
+      .filter((p) => p.length > 0 && p !== COMPANION_PACKAGE)
+      .sort();
+
+    const apps: InstalledAppInfo[] = pkgNames.map((packageName) => {
+      const matchedRule = SUSPICIOUS_PACKAGE_RULES.find((r) => r.pattern.test(packageName));
+      return {
+        packageName,
+        suspiciousReason: matchedRule?.reason,
+      };
+    });
+    const suspiciousApps = apps.filter((a) => Boolean(a.suspiciousReason));
+    return {
+      ok: true,
+      totalCount: apps.length,
+      suspiciousApps,
+      apps,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      totalCount: 0,
+      suspiciousApps: [],
+      apps: [],
+      error: err instanceof Error ? err.message : 'Paket listesi okunamadı.',
+    };
+  }
+}
+
+export async function runToolboxAction(action: ToolboxActionType): Promise<ForcedActionResult> {
+  const serial = activeSerialForTests;
+  if (!serial) {
+    return {
+      ok: false,
+      message: 'Bu aracı kullanmak için USB ile gerçek bir Samsung telefon bağlı olmalıdır.',
+    };
+  }
+  try {
+    if (action === 'open_software_dialer') {
+      await runAdb([
+        '-s',
+        serial,
+        'shell',
+        'input keyevent KEYCODE_WAKEUP; am start -a android.intent.action.DIAL -d tel:*%231234%23',
+      ]);
+      return { ok: true, message: 'Telefonda *#1234# (AP / CP / CSC Yazılım Sürümü) ekranı açıldı.' };
+    }
+    if (action === 'open_battery_settings') {
+      await runAdb([
+        '-s',
+        serial,
+        'shell',
+        'input keyevent KEYCODE_WAKEUP; am start -a android.intent.action.POWER_USAGE_SUMMARY',
+      ]);
+      return { ok: true, message: 'Telefonda Pil ve Cihaz Bakımı ekranı açıldı.' };
+    }
+    if (action === 'reboot_normal') {
+      await runAdb(['-s', serial, 'reboot'], 8000);
+      return { ok: true, message: 'Telefon normal olarak yeniden başlatılıyor...' };
+    }
+    if (action === 'reboot_recovery') {
+      await runAdb(['-s', serial, 'reboot', 'recovery'], 8000);
+      return { ok: true, message: 'Telefon Kurtarma Modunda (Recovery) yeniden başlatılıyor...' };
+    }
+    if (action === 'reboot_download') {
+      await runAdb(['-s', serial, 'reboot', 'download'], 8000);
+      return { ok: true, message: 'Telefon Download (Odin) Modunda yeniden başlatılıyor...' };
+    }
+    return { ok: false, message: 'Bilinmeyen araç komutu.' };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      message: err instanceof Error ? `Komut çalıştırılamadı: ${err.message}` : 'İşlem başarısız.',
     };
   }
 }

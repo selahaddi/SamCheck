@@ -1,34 +1,44 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BatteryCharging,
   Cable,
+  ClipboardCheck,
+  FileCheck2,
   FileText,
   FlaskConical,
   History,
+  LayoutDashboard,
   RefreshCw,
   ShieldCheck,
   Smartphone,
-  Trash2,
-  X,
+  Wrench,
 } from 'lucide-react';
 import {
   AdbPollState,
+  BtkVerificationStatus,
   ChecklistStatus,
   CompanionApkTelemetry,
   DeviceInspectionReport,
   PhysicalCheckItem,
   SavedInspectionHistoryEntry,
+  SidebarTabId,
 } from './shared/types';
 import { createDemoReport, DEMO_SCENARIOS } from './shared/demoDevices';
 import { DEFAULT_PHYSICAL_CHECKS } from './shared/physicalChecklistData';
 import { recomputeReportWithPhysicalChecks } from './shared/riskEngine';
-import { pollSamsungDevice } from './lib/bridge';
+import { openIntegratedEdevletWindow, pollSamsungDevice } from './lib/bridge';
 import { ConnectionGuide } from './components/ConnectionGuide';
 import { Dashboard } from './components/Dashboard';
+import { VerificationReportView } from './components/VerificationReportView';
+import { BatteryDetailsView } from './components/BatteryDetailsView';
+import { PhysicalChecklist } from './components/PhysicalChecklist';
+import { ToolboxView } from './components/ToolboxView';
+import { HistoryView } from './components/HistoryView';
 import { ReportModal } from './components/ReportModal';
-import { formatTurkishDateTime, ReportSheet } from './components/ReportSheet';
+import { ReportSheet } from './components/ReportSheet';
 
 const HISTORY_STORAGE_KEY = 'samcheck_inspection_history_v1';
-const MAX_HISTORY_ITEMS = 25;
+const MAX_HISTORY_ITEMS = 30;
 
 function loadHistoryFromStorage(): SavedInspectionHistoryEntry[] {
   try {
@@ -48,7 +58,7 @@ function saveHistoryToStorage(entries: SavedInspectionHistoryEntry[]): void {
       JSON.stringify(entries.slice(0, MAX_HISTORY_ITEMS))
     );
   } catch {
-    // Storage quota or restricted environment
+    // ignore storage quota errors
   }
 }
 
@@ -86,6 +96,7 @@ function resolveApkVerdictForItem(
 }
 
 export const App: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<SidebarTabId>('overview');
   const [adbState, setAdbState] = useState<AdbPollState>({ status: 'disconnected' });
   const [preferredSerial, setPreferredSerial] = useState<string | undefined>(undefined);
   const [isPolling, setIsPolling] = useState(false);
@@ -98,18 +109,18 @@ export const App: React.FC = () => {
   const [expertNote, setExpertNote] = useState('');
   const [imei1, setImei1] = useState('');
   const [imei2, setImei2] = useState('');
+  const [btkStatus, setBtkStatus] = useState<BtkVerificationStatus>('unchecked');
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
 
   // Inspection History
   const [historyEntries, setHistoryEntries] = useState<SavedInspectionHistoryEntry[]>(() =>
     loadHistoryFromStorage()
   );
-  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [activeHistoryEntry, setActiveHistoryEntry] =
     useState<SavedInspectionHistoryEntry | null>(null);
   const [justSavedHistory, setJustSavedHistory] = useState(false);
 
-  // Refs for clean polling & desktop manual-override protection
+  // Refs for clean non-overlapping polling & desktop manual-override protection
   const inFlightPollRef = useRef(false);
   const preferredSerialRef = useRef<string | undefined>(undefined);
   const activeContextKeyRef = useRef<string | null>(null);
@@ -123,81 +134,84 @@ export const App: React.FC = () => {
     setExpertNote('');
     setImei1('');
     setImei2('');
+    setBtkStatus('unchecked');
     manualOverrideIdsRef.current = new Set();
     lastAppliedApkVerdictsRef.current = {};
     setJustSavedHistory(false);
   }, []);
 
-  const runPoll = useCallback(async (forceRefresh = false, serialOverride?: string) => {
-    if (inFlightPollRef.current && !forceRefresh) return;
-    inFlightPollRef.current = true;
-    setIsPolling(true);
-    try {
-      const targetSerial =
-        serialOverride !== undefined ? serialOverride : preferredSerialRef.current;
-      const next = await pollSamsungDevice(forceRefresh, targetSerial);
-      setAdbState(next);
+  const runPoll = useCallback(
+    async (forceRefresh = false, serialOverride?: string) => {
+      if (inFlightPollRef.current && !forceRefresh) return;
+      inFlightPollRef.current = true;
+      setIsPolling(true);
+      try {
+        const targetSerial =
+          serialOverride !== undefined ? serialOverride : preferredSerialRef.current;
+        const next = await pollSamsungDevice(forceRefresh, targetSerial);
+        setAdbState(next);
 
-      if (next.status === 'connected' && next.report) {
-        setDemoScenarioId(null);
-        setDemoReport(null);
+        if (next.status === 'connected' && next.report) {
+          setDemoScenarioId(null);
+          setDemoReport(null);
 
-        const nextContextKey = `usb:${next.adbSerial || next.report.identity.serialNumber}`;
-        const deviceChanged = activeContextKeyRef.current !== nextContextKey;
-        if (deviceChanged) {
-          activeContextKeyRef.current = nextContextKey;
-          setPhysicalChecks(DEFAULT_PHYSICAL_CHECKS.map((item) => ({ ...item })));
-          setExpertNote('');
-          setImei1(next.report.identity.imei1 || '');
-          setImei2(next.report.identity.imei2 || '');
-          manualOverrideIdsRef.current = new Set();
-          lastAppliedApkVerdictsRef.current = {};
-          setJustSavedHistory(false);
-        }
+          const nextContextKey = `usb:${next.adbSerial || next.report.identity.serialNumber}`;
+          const deviceChanged = activeContextKeyRef.current !== nextContextKey;
+          if (deviceChanged) {
+            activeContextKeyRef.current = nextContextKey;
+            setPhysicalChecks(DEFAULT_PHYSICAL_CHECKS.map((item) => ({ ...item })));
+            setExpertNote('');
+            setImei1(next.report.identity.imei1 || '');
+            setImei2(next.report.identity.imei2 || '');
+            setBtkStatus('unchecked');
+            manualOverrideIdsRef.current = new Set();
+            lastAppliedApkVerdictsRef.current = {};
+            setJustSavedHistory(false);
+          }
 
-        // Sync APK telemetry verdicts WITHOUT clobbering user's manual desktop clicks!
-        const tele = next.apkTelemetry;
-        if (tele) {
-          setPhysicalChecks((prev) =>
-            prev.map((item) => {
-              const apkVerdict = resolveApkVerdictForItem(item.id, tele);
-              const prevApkVerdict = lastAppliedApkVerdictsRef.current[item.id] ?? null;
+          // Sync APK telemetry verdicts WITHOUT clobbering user's manual desktop clicks!
+          const tele = next.apkTelemetry;
+          if (tele) {
+            setPhysicalChecks((prev) =>
+              prev.map((item) => {
+                const apkVerdict = resolveApkVerdictForItem(item.id, tele);
+                const prevApkVerdict = lastAppliedApkVerdictsRef.current[item.id] ?? null;
 
-              // If phone APK verdict actively changed since last poll, accept the new phone verdict
-              if (apkVerdict !== prevApkVerdict) {
-                lastAppliedApkVerdictsRef.current[item.id] = apkVerdict;
-                if (apkVerdict !== null) {
-                  manualOverrideIdsRef.current.delete(item.id);
+                if (apkVerdict !== prevApkVerdict) {
+                  lastAppliedApkVerdictsRef.current[item.id] = apkVerdict;
+                  if (apkVerdict !== null) {
+                    manualOverrideIdsRef.current.delete(item.id);
+                    return { ...item, status: apkVerdict ? 'pass' : 'fail' };
+                  }
+                }
+
+                if (
+                  apkVerdict !== null &&
+                  !manualOverrideIdsRef.current.has(item.id) &&
+                  item.status === 'unchecked'
+                ) {
+                  lastAppliedApkVerdictsRef.current[item.id] = apkVerdict;
                   return { ...item, status: apkVerdict ? 'pass' : 'fail' };
                 }
-              }
-
-              // Respect user's manual click on Desktop; only auto-fill if not overridden & unchecked
-              if (
-                apkVerdict !== null &&
-                !manualOverrideIdsRef.current.has(item.id) &&
-                item.status === 'unchecked'
-              ) {
-                lastAppliedApkVerdictsRef.current[item.id] = apkVerdict;
-                return { ...item, status: apkVerdict ? 'pass' : 'fail' };
-              }
-              return item;
-            })
-          );
+                return item;
+              })
+            );
+          }
+        } else if (next.status === 'disconnected') {
+          if (activeContextKeyRef.current?.startsWith('usb:')) {
+            activeContextKeyRef.current = null;
+            resetLocalInspectionState();
+          }
         }
-      } else if (next.status === 'disconnected') {
-        if (activeContextKeyRef.current?.startsWith('usb:')) {
-          activeContextKeyRef.current = null;
-          resetLocalInspectionState();
-        }
+      } finally {
+        inFlightPollRef.current = false;
+        setIsPolling(false);
       }
-    } finally {
-      inFlightPollRef.current = false;
-      setIsPolling(false);
-    }
-  }, [resetLocalInspectionState]);
+    },
+    [resetLocalInspectionState]
+  );
 
-  // Non-overlapping recursive polling loop (waits for previous poll to complete before scheduling next!)
+  // Non-overlapping recursive polling loop
   useEffect(() => {
     let cancelled = false;
     let timeoutId: number | null = null;
@@ -216,15 +230,6 @@ export const App: React.FC = () => {
     };
   }, [runPoll]);
 
-  useEffect(() => {
-    if (!isHistoryOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsHistoryOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isHistoryOpen]);
-
   const handleSelectDemo = (scenarioId: string) => {
     setActiveHistoryEntry(null);
     if (!scenarioId) {
@@ -232,12 +237,14 @@ export const App: React.FC = () => {
       setDemoReport(null);
       activeContextKeyRef.current = null;
       resetLocalInspectionState();
+      setActiveTab('overview');
       return;
     }
     activeContextKeyRef.current = `demo:${scenarioId}`;
     resetLocalInspectionState();
     setDemoScenarioId(scenarioId);
     setDemoReport(createDemoReport(scenarioId));
+    setActiveTab('overview');
   };
 
   const handleSelectAdbDevice = (serial: string) => {
@@ -248,7 +255,6 @@ export const App: React.FC = () => {
   };
 
   const handleUpdateCheckStatus = (id: string, status: ChecklistStatus) => {
-    // Record manual desktop override so 1.5s polling NEVER snaps it back!
     manualOverrideIdsRef.current.add(id);
     setPhysicalChecks((prev) =>
       prev.map((item) => (item.id === id ? { ...item, status } : item))
@@ -267,11 +273,16 @@ export const App: React.FC = () => {
 
   const liveApkTelemetry = adbState.status === 'connected' ? adbState.apkTelemetry ?? null : null;
 
-  // LIVE-recompute score, verdict & findings whenever physical checks or APK telemetry change!
+  // LIVE-recompute score, verdict & findings whenever physical checks, APK telemetry, or BTK status changes!
   const effectiveLiveReport = useMemo(() => {
     if (!baseLiveReport) return null;
-    return recomputeReportWithPhysicalChecks(baseLiveReport, physicalChecks, liveApkTelemetry);
-  }, [baseLiveReport, physicalChecks, liveApkTelemetry]);
+    return recomputeReportWithPhysicalChecks(
+      baseLiveReport,
+      physicalChecks,
+      liveApkTelemetry,
+      btkStatus
+    );
+  }, [baseLiveReport, physicalChecks, liveApkTelemetry, btkStatus]);
 
   const isHistoryView = activeHistoryEntry !== null;
   const activeReport: DeviceInspectionReport | null = isHistoryView
@@ -283,6 +294,9 @@ export const App: React.FC = () => {
   const activeExpertNote = isHistoryView ? activeHistoryEntry.expertNote : expertNote;
   const activeImei1 = isHistoryView ? activeHistoryEntry.imei1 : imei1;
   const activeImei2 = isHistoryView ? activeHistoryEntry.imei2 : imei2;
+  const activeBtkStatus: BtkVerificationStatus = isHistoryView
+    ? activeHistoryEntry.btkStatus || 'unchecked'
+    : btkStatus;
   const activeApkTelemetry = isHistoryView ? activeHistoryEntry.apkTelemetry : liveApkTelemetry;
   const companionInstalled =
     !isHistoryView && adbState.status === 'connected'
@@ -299,6 +313,7 @@ export const App: React.FC = () => {
       serialNumber: effectiveLiveReport.identity.serialNumber,
       imei1: imei1.trim(),
       imei2: imei2.trim(),
+      btkStatus,
       verdict: effectiveLiveReport.verdict,
       verdictTitle: effectiveLiveReport.verdictTitle,
       score: effectiveLiveReport.score,
@@ -323,13 +338,71 @@ export const App: React.FC = () => {
     }
   };
 
+  const connectedDevices = adbState.availableDevices || [];
+  const hasDeviceContext = Boolean(activeReport && (isHistoryView || adbState.status !== 'unauthorized'));
+  const criticalCount = activeReport
+    ? activeReport.findings.filter((f) => f.severity === 'critical').length
+    : 0;
+  const doneChecksCount = activePhysicalChecks.filter((c) => c.status !== 'unchecked').length;
+
+  const navItems: Array<{
+    id: SidebarTabId;
+    label: string;
+    icon: React.FC<{ size?: number }>;
+    badge?: string;
+    badgeTone?: 'green' | 'red' | 'blue';
+    requiresDevice?: boolean;
+  }> = [
+    { id: 'overview', label: 'Genel Bakış', icon: LayoutDashboard },
+    {
+      id: 'verification',
+      label: 'Doğrulama Raporu',
+      icon: FileCheck2,
+      requiresDevice: true,
+      badge: activeReport ? `${activeReport.score}` : undefined,
+      badgeTone: criticalCount > 0 ? 'red' : 'green',
+    },
+    {
+      id: 'battery',
+      label: 'Batarya & Şarj',
+      icon: BatteryCharging,
+      requiresDevice: true,
+      badge:
+        activeReport?.battery.healthPercent !== null && activeReport?.battery.healthPercent !== undefined
+          ? `%${activeReport.battery.healthPercent}`
+          : undefined,
+      badgeTone: 'blue',
+    },
+    {
+      id: 'tests',
+      label: 'Donanım Testleri',
+      icon: ClipboardCheck,
+      requiresDevice: true,
+      badge: `${doneChecksCount}/${activePhysicalChecks.length}`,
+      badgeTone: doneChecksCount === activePhysicalChecks.length ? 'green' : 'blue',
+    },
+    {
+      id: 'toolbox',
+      label: 'Araç Kutusu & e-Devlet',
+      icon: Wrench,
+      requiresDevice: true,
+    },
+    {
+      id: 'history',
+      label: 'Ekspertiz Geçmişi',
+      icon: History,
+      badge: historyEntries.length > 0 ? `${historyEntries.length}` : undefined,
+      badgeTone: 'blue',
+    },
+  ];
+
   const renderConnectionBadge = () => {
     if (adbState.status === 'connected') {
       return (
         <div className="conn-badge conn-connected">
           <span className="pulse-dot dot-green" />
-          <Smartphone size={15} />
-          <span>Gerçek Cihaz Bağlı</span>
+          <Smartphone size={14} />
+          <span>USB Cihaz Bağlı</span>
         </div>
       );
     }
@@ -337,71 +410,140 @@ export const App: React.FC = () => {
       return (
         <div className="conn-badge conn-unauthorized">
           <span className="pulse-dot dot-amber" />
-          <Smartphone size={15} />
-          <span>Telefondan İzin Bekleniyor</span>
+          <Smartphone size={14} />
+          <span>Ekran İzni Bekleniyor</span>
         </div>
       );
     }
     if (isHistoryView) {
       return (
         <div className="conn-badge conn-demo">
-          <History size={15} />
-          <span>Kayıtlı Geçmiş</span>
+          <History size={14} />
+          <span>Arşiv Raporu</span>
         </div>
       );
     }
     if (demoReport) {
       return (
         <div className="conn-badge conn-demo">
-          <FlaskConical size={15} />
+          <FlaskConical size={14} />
           <span>Örnek Cihaz Modu</span>
         </div>
       );
     }
     return (
       <div className="conn-badge conn-waiting">
-        <Cable size={15} />
-        <span>USB Bağlantısı Bekleniyor</span>
+        <Cable size={14} />
+        <span>USB Bekleniyor</span>
       </div>
     );
   };
 
-  const connectedDevices = adbState.availableDevices || [];
-
   return (
     <>
-      <div className="screen-shell">
-        <header className="topbar">
-          <div className="topbar-left">
-            <div
-              className="brand-logo"
-              onClick={() => handleSelectDemo('')}
-              role="button"
-              tabIndex={0}
-            >
-              <div className="brand-icon">
-                <ShieldCheck size={20} />
-              </div>
-              <div>
-                <span className="brand-name">SamCheck</span>
-                <span className="brand-tagline">Samsung Ekspertiz &amp; Durum Analizi</span>
-              </div>
+      <div className="screen-shell pro-app-layout">
+        {/* 3uTools Pro Fixed Left Sidebar */}
+        <aside className="pro-sidebar" aria-label="Ana gezinme menüsü">
+          <div
+            className="sidebar-brand"
+            onClick={() => handleSelectDemo('')}
+            role="button"
+            tabIndex={0}
+          >
+            <div className="brand-icon">
+              <ShieldCheck size={20} />
             </div>
-            {renderConnectionBadge()}
+            <div>
+              <span className="brand-name">
+                SamCheck <em className="pro-badge">PRO</em>
+              </span>
+              <span className="brand-tagline">Samsung Ekspertiz v3.0</span>
+            </div>
           </div>
 
-          <div className="topbar-right">
-            {connectedDevices.length > 1 && (
-              <div className="demo-select-wrap">
-                <label htmlFor="device-switcher" className="sr-only">
-                  Bağlı USB Cihaz Seçin
-                </label>
+          {/* Active Device Mini Card inside Sidebar */}
+          <div className="sidebar-device-card">
+            {renderConnectionBadge()}
+            {activeReport ? (
+              <div className="sidebar-device-info">
+                <strong>{activeReport.identity.marketingName}</strong>
+                <span className="mono">{activeReport.identity.modelCode}</span>
+                <div className="sidebar-mini-stats">
+                  <span>Skor: {activeReport.score}/100</span>
+                  <span>
+                    Pil:{' '}
+                    {activeReport.battery.healthPercent !== null
+                      ? `%${activeReport.battery.healthPercent}`
+                      : `%${activeReport.battery.currentLevelPercent}`}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <p className="sidebar-device-empty">
+                USB kablosuyla Samsung telefon bağlayın veya sağ üstten örnek cihaz seçin.
+              </p>
+            )}
+          </div>
+
+          <nav className="sidebar-nav">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const disabled = Boolean(item.requiresDevice && !hasDeviceContext);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={disabled}
+                  className={`sidebar-nav-item ${activeTab === item.id ? 'active' : ''}`}
+                  onClick={() => setActiveTab(item.id)}
+                >
+                  <Icon size={17} />
+                  <span className="nav-label">{item.label}</span>
+                  {item.badge && (
+                    <span className={`nav-badge nb-${item.badgeTone || 'blue'}`}>
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="sidebar-footer">
+            {activeReport && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm sidebar-pdf-btn"
+                onClick={() => setIsReportModalOpen(true)}
+              >
+                <FileText size={15} />
+                <span>Resmi A4 PDF Raporu</span>
+              </button>
+            )}
+          </div>
+        </aside>
+
+        {/* Main Right Workspace */}
+        <div className="pro-workspace">
+          <header className="topbar pro-topbar">
+            <div className="topbar-left">
+              <strong className="topbar-tab-title">
+                {navItems.find((n) => n.id === activeTab)?.label || 'SamCheck Pro'}
+              </strong>
+              {activeReport && (
+                <span className="meta-chip mono">{activeReport.identity.serialNumber}</span>
+              )}
+            </div>
+
+            <div className="topbar-right">
+              {connectedDevices.length > 1 && (
                 <select
                   id="device-switcher"
                   className="demo-select"
                   value={adbState.adbSerial || preferredSerial || ''}
                   onChange={(e) => handleSelectAdbDevice(e.target.value)}
                   title="Birden fazla Android cihaz bağlı — incelemek istediğiniz cihazı seçin"
+                  aria-label="Bağlı USB Cihaz Seçin"
                 >
                   {connectedDevices.map((dev) => (
                     <option key={dev.serial} value={dev.serial}>
@@ -410,13 +552,8 @@ export const App: React.FC = () => {
                     </option>
                   ))}
                 </select>
-              </div>
-            )}
+              )}
 
-            <div className="demo-select-wrap">
-              <label htmlFor="demo-switcher" className="sr-only">
-                Örnek Cihaz Senaryosu Seçin
-              </label>
               <select
                 id="demo-switcher"
                 className="demo-select"
@@ -424,6 +561,7 @@ export const App: React.FC = () => {
                 onChange={(e) => handleSelectDemo(e.target.value)}
                 disabled={adbState.status === 'connected'}
                 title="Telefon bağlı değilken örnek senaryoları inceleyin"
+                aria-label="Örnek Cihaz Senaryosu Seçin"
               >
                 <option value="">
                   {adbState.status === 'connected'
@@ -436,164 +574,109 @@ export const App: React.FC = () => {
                   </option>
                 ))}
               </select>
-            </div>
 
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => setIsHistoryOpen(true)}
-              title="Önceden kaydedilmiş ekspertiz raporları"
-            >
-              <History size={15} />
-              <span>Geçmiş ({historyEntries.length})</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => runPoll(true)}
-              title="USB bağlantısını yeniden kontrol et"
-            >
-              <RefreshCw size={15} className={isPolling ? 'spin' : ''} />
-              <span>USB Tara</span>
-            </button>
-
-            {activeReport && (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => setIsReportModalOpen(true)}
-              >
-                <FileText size={15} />
-                <span>Rapor Çıktısı</span>
-              </button>
-            )}
-          </div>
-        </header>
-
-        <main className="main-area">
-          {activeReport && (isHistoryView || adbState.status !== 'unauthorized') ? (
-            <Dashboard
-              report={activeReport}
-              companionInstalled={companionInstalled}
-              apkTelemetry={activeApkTelemetry}
-              isRefreshing={isPolling}
-              onRefresh={() => runPoll(true)}
-              onOpenReportModal={() => setIsReportModalOpen(true)}
-              onExitDemo={demoReport && !isHistoryView ? () => handleSelectDemo('') : undefined}
-              isHistoryView={isHistoryView}
-              onExitHistory={isHistoryView ? () => setActiveHistoryEntry(null) : undefined}
-              onSaveToHistory={!isHistoryView ? handleSaveToHistory : undefined}
-              justSavedHistory={justSavedHistory}
-              imei1={activeImei1}
-              imei2={activeImei2}
-              onUpdateImei1={setImei1}
-              onUpdateImei2={setImei2}
-              physicalChecks={activePhysicalChecks}
-              expertNote={activeExpertNote}
-              onUpdateCheckStatus={handleUpdateCheckStatus}
-              onUpdateExpertNote={setExpertNote}
-              onResetChecks={handleResetChecks}
-            />
-          ) : (
-            <ConnectionGuide
-              status={adbState.status}
-              adbSerial={adbState.adbSerial}
-              errorMessage={adbState.errorMessage}
-              isPolling={isPolling}
-              onManualPoll={() => runPoll(true)}
-              demoScenarios={DEMO_SCENARIOS}
-              onSelectDemo={handleSelectDemo}
-            />
-          )}
-        </main>
-      </div>
-
-      {/* Inspection History Panel */}
-      {isHistoryOpen && (
-        <div
-          className="history-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Kayıtlı Ekspertiz Geçmişi"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsHistoryOpen(false);
-          }}
-        >
-          <div className="history-modal">
-            <div className="history-modal-header">
-              <div className="report-dialog-title">
-                <History size={20} className="text-accent" />
-                <h2>Kayıtlı Ekspertiz Geçmişi ({historyEntries.length})</h2>
-              </div>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={() => setIsHistoryOpen(false)}
+                onClick={() => runPoll(true)}
+                title="USB bağlantısını yeniden kontrol et"
               >
-                <X size={16} />
-                <span>Kapat</span>
+                <RefreshCw size={15} className={isPolling ? 'spin' : ''} />
+                <span>USB Tara</span>
               </button>
             </div>
-            <div className="history-list">
-              {historyEntries.length === 0 ? (
-                <p className="history-empty">
-                  Henüz kaydedilmiş ekspertiz raporu yok. Bir cihazı inceledikten sonra üstteki{' '}
-                  <strong>&ldquo;Geçmişe Kaydet&rdquo;</strong> düğmesine basarak raporu buraya
-                  arşivleyebilirsiniz.
-                </p>
-              ) : (
-                historyEntries.map((entry) => (
-                  <div key={entry.id} className="history-item">
-                    <div className="history-item-main">
-                      <div className="history-item-top">
-                        <strong>{entry.marketingName}</strong>
-                        <span
-                          className={`status-pill ${
-                            entry.verdict === 'clean'
-                              ? 'pill-green'
-                              : entry.verdict === 'risky'
-                              ? 'pill-red'
-                              : 'pill-amber'
-                          }`}
-                        >
-                          {entry.verdictTitle} ({entry.score}/100)
-                        </span>
-                      </div>
-                      <div className="history-item-meta">
-                        <span>{entry.modelCode}</span> •{' '}
-                        <span className="mono">{entry.serialNumber}</span>
-                        {entry.imei1 ? ` • IMEI: ${entry.imei1}` : ''} •{' '}
-                        <span>{formatTurkishDateTime(entry.savedAtIso)}</span>
-                      </div>
-                    </div>
-                    <div className="history-item-actions">
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => {
-                          setActiveHistoryEntry(entry);
-                          setIsHistoryOpen(false);
-                        }}
-                      >
-                        İncele / PDF
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => handleDeleteHistoryEntry(entry.id)}
-                        title="Bu kaydı sil"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+          </header>
+
+          <main className="main-area pro-main-area">
+            {activeTab === 'history' ? (
+              <HistoryView
+                entries={historyEntries}
+                onOpenEntry={(entry) => {
+                  setActiveHistoryEntry(entry);
+                  setActiveTab('overview');
+                }}
+                onDeleteEntry={handleDeleteHistoryEntry}
+              />
+            ) : !hasDeviceContext || !activeReport ? (
+              <ConnectionGuide
+                status={adbState.status}
+                adbSerial={adbState.adbSerial}
+                errorMessage={adbState.errorMessage}
+                isPolling={isPolling}
+                onManualPoll={() => runPoll(true)}
+                demoScenarios={DEMO_SCENARIOS}
+                onSelectDemo={handleSelectDemo}
+              />
+            ) : activeTab === 'verification' ? (
+              <VerificationReportView
+                report={activeReport}
+                physicalChecks={activePhysicalChecks}
+                apkTelemetry={activeApkTelemetry}
+                imei1={activeImei1}
+                btkStatus={activeBtkStatus}
+                onOpenEdevlet={() => openIntegratedEdevletWindow(activeImei1)}
+                onOpenReportModal={() => setIsReportModalOpen(true)}
+                onGoToTests={() => setActiveTab('tests')}
+              />
+            ) : activeTab === 'battery' ? (
+              <BatteryDetailsView
+                report={activeReport}
+                isRefreshing={isPolling}
+                onRefresh={() => runPoll(true)}
+              />
+            ) : activeTab === 'tests' ? (
+              <PhysicalChecklist
+                items={activePhysicalChecks}
+                expertNote={activeExpertNote}
+                isDemo={activeReport.isDemo || isHistoryView}
+                hasBarometer={activeReport.displayHardware.hasBarometer}
+                companionInstalled={companionInstalled}
+                apkTelemetry={activeApkTelemetry}
+                onUpdateStatus={handleUpdateCheckStatus}
+                onUpdateNote={setExpertNote}
+                onReset={handleResetChecks}
+                onRefreshDevice={() => runPoll(true)}
+              />
+            ) : activeTab === 'toolbox' ? (
+              <ToolboxView
+                report={activeReport}
+                imei1={activeImei1}
+                imei2={activeImei2}
+                btkStatus={activeBtkStatus}
+                onUpdateImei1={setImei1}
+                onUpdateImei2={setImei2}
+                onUpdateBtkStatus={setBtkStatus}
+              />
+            ) : (
+              <Dashboard
+                report={activeReport}
+                companionInstalled={companionInstalled}
+                apkTelemetry={activeApkTelemetry}
+                isRefreshing={isPolling}
+                onRefresh={() => runPoll(true)}
+                onOpenReportModal={() => setIsReportModalOpen(true)}
+                onExitDemo={demoReport && !isHistoryView ? () => handleSelectDemo('') : undefined}
+                isHistoryView={isHistoryView}
+                onExitHistory={isHistoryView ? () => setActiveHistoryEntry(null) : undefined}
+                onSaveToHistory={!isHistoryView ? handleSaveToHistory : undefined}
+                justSavedHistory={justSavedHistory}
+                imei1={activeImei1}
+                imei2={activeImei2}
+                btkStatus={activeBtkStatus}
+                onUpdateImei1={setImei1}
+                onUpdateImei2={setImei2}
+                onUpdateBtkStatus={setBtkStatus}
+                onNavigateTab={setActiveTab}
+                physicalChecks={activePhysicalChecks}
+                expertNote={activeExpertNote}
+                onUpdateCheckStatus={handleUpdateCheckStatus}
+                onUpdateExpertNote={setExpertNote}
+                onResetChecks={handleResetChecks}
+              />
+            )}
+          </main>
         </div>
-      )}
+      </div>
 
       {activeReport && (
         <ReportModal
@@ -605,6 +688,7 @@ export const App: React.FC = () => {
           apkTelemetry={activeApkTelemetry}
           imei1={activeImei1}
           imei2={activeImei2}
+          btkStatus={activeBtkStatus}
         />
       )}
 
@@ -617,6 +701,7 @@ export const App: React.FC = () => {
             apkTelemetry={activeApkTelemetry}
             imei1={activeImei1}
             imei2={activeImei2}
+            btkStatus={activeBtkStatus}
           />
         </div>
       )}

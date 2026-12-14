@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Check, Download, FileText, Printer, X } from 'lucide-react';
 import {
+  BtkVerificationStatus,
   CompanionApkTelemetry,
   DeviceInspectionReport,
   PhysicalCheckItem,
@@ -17,6 +18,7 @@ interface ReportModalProps {
   apkTelemetry?: CompanionApkTelemetry | null;
   imei1?: string;
   imei2?: string;
+  btkStatus?: BtkVerificationStatus;
 }
 
 export const ReportModal: React.FC<ReportModalProps> = ({
@@ -28,6 +30,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   apkTelemetry,
   imei1 = '',
   imei2 = '',
+  btkStatus = 'unchecked',
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
@@ -160,6 +163,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             apkTelemetry={apkTelemetry}
             imei1={imei1}
             imei2={imei2}
+            btkStatus={btkStatus}
           />
         </div>
       </div>

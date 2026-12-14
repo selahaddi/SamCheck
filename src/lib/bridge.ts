@@ -1,8 +1,24 @@
-import { AdbPollState, ForcedActionResult, ForcedTestActionType } from '../shared/types';
+import {
+  AdbPollState,
+  DeviceScreenshotResult,
+  ForcedActionResult,
+  ForcedTestActionType,
+  PackageScanResult,
+  ToolboxActionType,
+} from '../shared/types';
+import { EDEVLET_IMEI_URL } from '../shared/riskEngine';
 
 export interface WindowSamCheckApi {
   pollDevice: (forceRefresh?: boolean, preferredSerial?: string) => Promise<AdbPollState>;
   runForcedTest: (action: ForcedTestActionType) => Promise<ForcedActionResult>;
+  runToolboxAction: (action: ToolboxActionType) => Promise<ForcedActionResult>;
+  captureScreenshot: () => Promise<DeviceScreenshotResult>;
+  saveScreenshot: (
+    dataUrl: string,
+    suggestedFileName: string
+  ) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
+  scanPackages: () => Promise<PackageScanResult>;
+  openEdevletWindow: (imei?: string) => Promise<{ opened: boolean; copiedImei: string | null }>;
   openExternalUrl: (url: string) => Promise<void>;
   exportReportPdf: (
     suggestedFileName: string
@@ -36,6 +52,60 @@ export async function triggerForcedHardwareTest(
     ok: false,
     message: 'Masaüstü ADB köprüsü aktif değil.',
   };
+}
+
+export async function triggerToolboxAction(action: ToolboxActionType): Promise<ForcedActionResult> {
+  if (window.samcheck) {
+    return window.samcheck.runToolboxAction(action);
+  }
+  return {
+    ok: false,
+    message: 'Masaüstü ADB köprüsü aktif değil.',
+  };
+}
+
+export async function capturePhoneScreenshot(): Promise<DeviceScreenshotResult> {
+  if (window.samcheck) {
+    return window.samcheck.captureScreenshot();
+  }
+  return { ok: false, error: 'Masaüstü ADB köprüsü aktif değil.' };
+}
+
+export async function savePhoneScreenshot(
+  dataUrl: string,
+  suggestedFileName: string
+): Promise<{ saved: boolean; filePath?: string; error?: string }> {
+  if (window.samcheck) {
+    return window.samcheck.saveScreenshot(dataUrl, suggestedFileName);
+  }
+  return { saved: false, error: 'Masaüstü kaydetme köprüsü aktif değil.' };
+}
+
+export async function scanPhonePackages(): Promise<PackageScanResult> {
+  if (window.samcheck) {
+    return window.samcheck.scanPackages();
+  }
+  return {
+    ok: false,
+    totalCount: 0,
+    suspiciousApps: [],
+    apps: [],
+    error: 'Masaüstü ADB köprüsü aktif değil.',
+  };
+}
+
+export async function openIntegratedEdevletWindow(
+  imei?: string
+): Promise<{ opened: boolean; copiedImei: string | null }> {
+  const cleaned = (imei || '').replace(/\D/g, '').slice(0, 15);
+  if (window.samcheck) {
+    return window.samcheck.openEdevletWindow(cleaned);
+  }
+  if (cleaned && navigator.clipboard) {
+    navigator.clipboard.writeText(cleaned).catch(() => {});
+  }
+  window.open(EDEVLET_IMEI_URL, '_blank', 'noopener,noreferrer');
+  return { opened: true, copiedImei: cleaned || null };
 }
 
 export async function openExternalLink(url: string): Promise<void> {

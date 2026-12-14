@@ -1,10 +1,18 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { pollConnectedSamsungDevice, runForcedHardwareTest } from './adbService';
-import { ForcedTestActionType } from '../src/shared/types';
+import {
+  captureDeviceScreenshot,
+  pollConnectedSamsungDevice,
+  runForcedHardwareTest,
+  runToolboxAction,
+  scanInstalledPackages,
+} from './adbService';
+import { ForcedTestActionType, ToolboxActionType } from '../src/shared/types';
+import { EDEVLET_IMEI_URL } from '../src/shared/riskEngine';
 
 let mainWindow: BrowserWindow | null = null;
+let edevletWindow: BrowserWindow | null = null;
 
 function createMainWindow() {
   mainWindow = new BrowserWindow({
@@ -13,7 +21,7 @@ function createMainWindow() {
     minWidth: 980,
     minHeight: 680,
     backgroundColor: '#0b0f17',
-    title: 'SamCheck — Samsung Ekspertiz ve Cihaz Analiz',
+    title: 'SamCheck Pro — Samsung Ekspertiz & Doğrulama Konsolu',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -47,6 +55,85 @@ ipcMain.handle(
 
 ipcMain.handle('samcheck:run-forced-test', async (_event, action: ForcedTestActionType) => {
   return runForcedHardwareTest(action);
+});
+
+ipcMain.handle('samcheck:run-toolbox-action', async (_event, action: ToolboxActionType) => {
+  return runToolboxAction(action);
+});
+
+ipcMain.handle('samcheck:capture-screenshot', async () => {
+  return captureDeviceScreenshot();
+});
+
+ipcMain.handle('samcheck:scan-packages', async () => {
+  return scanInstalledPackages();
+});
+
+ipcMain.handle(
+  'samcheck:save-screenshot',
+  async (event, dataUrl: string, suggestedFileName: string) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return { saved: false, error: 'Pencere bulunamadı.' };
+    const safeName = (suggestedFileName || 'SamCheck-Ekran-Goruntusu.png').replace(
+      /[^a-zA-Z0-9._-]/g,
+      '-'
+    );
+    const result = await dialog.showSaveDialog(win, {
+      title: 'Telefon Ekran Görüntüsünü Kaydet',
+      defaultPath: path.join(app.getPath('pictures'), safeName),
+      filters: [{ name: 'PNG Görseli', extensions: ['png'] }],
+    });
+    if (result.canceled || !result.filePath) return { saved: false };
+    try {
+      const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
+      await fs.writeFile(result.filePath, Buffer.from(base64, 'base64'));
+      return { saved: true, filePath: result.filePath };
+    } catch (err: unknown) {
+      return {
+        saved: false,
+        error: err instanceof Error ? err.message : 'Görsel kaydedilemedi.',
+      };
+    }
+  }
+);
+
+ipcMain.handle('samcheck:open-edevlet-window', async (_event, imei?: string) => {
+  const cleanedImei = (imei || '').replace(/\D/g, '').slice(0, 15);
+  if (cleanedImei) {
+    clipboard.writeText(cleanedImei);
+  }
+
+  if (edevletWindow && !edevletWindow.isDestroyed()) {
+    edevletWindow.focus();
+    edevletWindow.setTitle(
+      cleanedImei
+        ? `e-Devlet Resmi IMEI Sorgulama — ${cleanedImei} Panoya Kopyalandı (Ctrl+V ile yapıştırın)`
+        : 'e-Devlet Resmi IMEI Sorgulama'
+    );
+    return { opened: true, copiedImei: cleanedImei || null };
+  }
+
+  edevletWindow = new BrowserWindow({
+    width: 1020,
+    height: 780,
+    parent: mainWindow ?? undefined,
+    title: cleanedImei
+      ? `e-Devlet Resmi IMEI Sorgulama — ${cleanedImei} Panoya Kopyalandı (Ctrl+V ile yapıştırın)`
+      : 'e-Devlet Resmi IMEI Sorgulama',
+    autoHideMenuBar: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  edevletWindow.loadURL(EDEVLET_IMEI_URL);
+  edevletWindow.on('closed', () => {
+    edevletWindow = null;
+  });
+
+  return { opened: true, copiedImei: cleanedImei || null };
 });
 
 ipcMain.handle('samcheck:open-external', async (_event, url: string) => {
