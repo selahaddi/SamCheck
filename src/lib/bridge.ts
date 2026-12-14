@@ -1,7 +1,7 @@
 import { AdbPollState, ForcedActionResult, ForcedTestActionType } from '../shared/types';
 
 export interface WindowSamCheckApi {
-  pollDevice: (forceRefresh?: boolean) => Promise<AdbPollState>;
+  pollDevice: (forceRefresh?: boolean, preferredSerial?: string) => Promise<AdbPollState>;
   runForcedTest: (action: ForcedTestActionType) => Promise<ForcedActionResult>;
   openExternalUrl: (url: string) => Promise<void>;
   exportReportPdf: (
@@ -16,9 +16,12 @@ declare global {
   }
 }
 
-export async function pollSamsungDevice(forceRefresh = false): Promise<AdbPollState> {
+export async function pollSamsungDevice(
+  forceRefresh = false,
+  preferredSerial?: string
+): Promise<AdbPollState> {
   if (window.samcheck) {
-    return window.samcheck.pollDevice(forceRefresh);
+    return window.samcheck.pollDevice(forceRefresh, preferredSerial);
   }
   return { status: 'disconnected' };
 }

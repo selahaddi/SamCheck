@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { AdbPollState, ForcedActionResult, ForcedTestActionType } from '../src/shared/types';
 
 export interface SamCheckElectronApi {
-  pollDevice: (forceRefresh?: boolean) => Promise<AdbPollState>;
+  pollDevice: (forceRefresh?: boolean, preferredSerial?: string) => Promise<AdbPollState>;
   runForcedTest: (action: ForcedTestActionType) => Promise<ForcedActionResult>;
   openExternalUrl: (url: string) => Promise<void>;
   exportReportPdf: (
@@ -12,7 +12,8 @@ export interface SamCheckElectronApi {
 }
 
 const api: SamCheckElectronApi = {
-  pollDevice: (forceRefresh = false) => ipcRenderer.invoke('samcheck:poll-device', forceRefresh),
+  pollDevice: (forceRefresh = false, preferredSerial?: string) =>
+    ipcRenderer.invoke('samcheck:poll-device', forceRefresh, preferredSerial),
   runForcedTest: (action: ForcedTestActionType) =>
     ipcRenderer.invoke('samcheck:run-forced-test', action),
   openExternalUrl: (url: string) => ipcRenderer.invoke('samcheck:open-external', url),

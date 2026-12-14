@@ -262,6 +262,9 @@ node.exe "%SC_HOME%\app\bin\samcheck.js" %*
 '@
 Set-Content -Path $cmdPath -Value $cmdContent -Encoding ASCII
 
+if ($env:SAMCHECK_HOME) {
+    [Environment]::SetEnvironmentVariable('SAMCHECK_HOME', $SamCheckHome, 'User')
+}
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if ($null -eq $userPath) { $userPath = '' }
 if ($userPath -notlike "*$BinDir*") {

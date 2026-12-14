@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import {
   AdbPollState,
   CompanionApkTelemetry,
+  ConnectedAdbDevice,
   DeviceDisplayHardware,
   DeviceInspectionReport,
   ForcedActionResult,
@@ -28,13 +29,14 @@ import {
   getLatestApkTelemetry,
   ingestApkTelemetryPayload,
   resetApkTelemetry,
+  setActiveTelemetrySerial,
 } from './phoneTestServer';
 
 const execFileAsync = promisify(execFile);
 
 export const COMPANION_PACKAGE = 'com.samcheck.companion';
 export const COMPANION_ACTIVITY = 'com.samcheck.companion/.MainActivity';
-export const COMPANION_REQUIRED_VERSION = 2;
+export const COMPANION_REQUIRED_VERSION = 3;
 const TELEMETRY_DEVICE_PATH =
   '/sdcard/Android/data/com.samcheck.companion/files/samcheck_telemetry.json';
 
@@ -56,6 +58,7 @@ function resolveAdbExecutable(): string {
   const candidates = [
     path.join(samcheckHome, 'platform-tools', exeName),
     path.join(home, '.samcheck', 'platform-tools', exeName),
+    path.join(__dirname, '..', '..', '..', 'platform-tools', exeName),
     path.join(__dirname, '..', '..', 'platform-tools', exeName),
   ];
   for (const c of candidates) {
@@ -102,7 +105,7 @@ export function parseGetpropOutput(raw: string): Record<string, string> {
 
 export function parseBatteryDumpsys(raw: string): {
   level: number;
-  tempCelsius: number;
+  tempCelsius: number | null;
   healthPercent: number | null;
   healthCode: number | undefined;
   cycleCount: number | null;
@@ -117,16 +120,33 @@ export function parseBatteryDumpsys(raw: string): {
     return m ? m[1].trim() : null;
   };
 
-  const level = parseInt(getVal('level') || '0', 10) || 0;
-  const tempTenths = parseInt(getVal('temperature') || '280', 10) || 280;
-  const healthCode = getVal('health') ? parseInt(getVal('health')!, 10) : undefined;
+  const levelRaw = getVal('level');
+  const level = levelRaw !== null ? parseInt(levelRaw, 10) || 0 : 0;
+
+  // Preserve 0°C and negative values (e.g. -20.0°C broken NTC thermistor); never fake as 28.0°C!
+  const tempRaw = getVal('temperature');
+  let tempCelsius: number | null = null;
+  if (tempRaw !== null) {
+    const tempTenths = parseInt(tempRaw, 10);
+    if (!Number.isNaN(tempTenths)) {
+      tempCelsius = Math.round((tempTenths / 10) * 10) / 10;
+    }
+  }
+
+  const healthRaw = getVal('health');
+  const healthCode = healthRaw !== null ? parseInt(healthRaw, 10) : undefined;
 
   const asocRaw = getVal('mSavedBatteryAsoc') ?? getVal('mSavedBatteryBsoh');
   let healthPercent: number | null = null;
   if (asocRaw !== null) {
-    const parsed = parseInt(asocRaw, 10);
-    if (!Number.isNaN(parsed) && parsed > 0 && parsed <= 105) {
-      healthPercent = Math.min(100, parsed);
+    const parsedFloat = parseFloat(asocRaw);
+    if (!Number.isNaN(parsedFloat) && parsedFloat > 0) {
+      if (parsedFloat <= 105) {
+        healthPercent = Math.min(100, Math.round(parsedFloat));
+      } else if (parsedFloat >= 500 && parsedFloat <= 10500) {
+        // Some One UI builds report BSOH in hundredths (e.g., 9650 -> 97%)
+        healthPercent = Math.min(100, Math.round(parsedFloat / 100));
+      }
     }
   }
 
@@ -163,9 +183,9 @@ export function parseBatteryDumpsys(raw: string): {
 
   return {
     level,
-    tempCelsius: Math.round((tempTenths / 10) * 10) / 10,
+    tempCelsius,
     healthPercent,
-    healthCode,
+    healthCode: Number.isNaN(healthCode as number) ? undefined : healthCode,
     cycleCount,
     isCharging,
     chargingSource,
@@ -174,12 +194,36 @@ export function parseBatteryDumpsys(raw: string): {
   };
 }
 
+export function parseSysfsBatteryFallback(raw: string): {
+  healthPercent: number | null;
+  cycleCount: number | null;
+} {
+  let healthPercent: number | null = null;
+  let cycleCount: number | null = null;
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('ASOC=')) {
+      const val = parseInt(trimmed.slice(5).trim(), 10);
+      if (!Number.isNaN(val) && val > 0 && val <= 105) {
+        healthPercent = Math.min(100, val);
+      }
+    } else if (trimmed.startsWith('CYCLE=')) {
+      const val = parseInt(trimmed.slice(6).trim(), 10);
+      if (!Number.isNaN(val) && val >= 0) {
+        cycleCount = val;
+      }
+    }
+  }
+  return { healthPercent, cycleCount };
+}
+
 export function parseDfDataOutput(raw: string): {
   marketingCapacityGb: number;
   totalUsableGb: number;
   usedGb: number;
   freeGb: number;
   usedPercent: number;
+  readFailed?: boolean;
 } {
   const lines = raw
     .split('\n')
@@ -198,9 +242,10 @@ export function parseDfDataOutput(raw: string): {
         !Number.isNaN(availKb) &&
         totalKb > 1_000_000
       ) {
-        const totalUsableGb = Math.round((totalKb / 1_000_000) * 10) / 10;
-        const usedGb = Math.round((usedKb / 1_000_000) * 10) / 10;
-        const freeGb = Math.max(0, Math.round((availKb / 1_000_000) * 10) / 10);
+        // df -k reports 1024-byte blocks (KiB); convert to GiB accurately (1024 * 1024 = 1,048,576)
+        const totalUsableGb = Math.round((totalKb / 1_048_576) * 10) / 10;
+        const usedGb = Math.round((usedKb / 1_048_576) * 10) / 10;
+        const freeGb = Math.max(0, Math.round((availKb / 1_048_576) * 10) / 10);
         const usedPercent = Math.min(100, Math.max(1, Math.round((usedKb / totalKb) * 100)));
         const marketingCapacityGb = inferMarketingStorageGb(totalUsableGb);
         return {
@@ -209,17 +254,19 @@ export function parseDfDataOutput(raw: string): {
           usedGb,
           freeGb,
           usedPercent,
+          readFailed: false,
         };
       }
     }
   }
 
   return {
-    marketingCapacityGb: 128,
-    totalUsableGb: 112,
+    marketingCapacityGb: 0,
+    totalUsableGb: 0,
     usedGb: 0,
-    freeGb: 112,
+    freeGb: 0,
     usedPercent: 0,
+    readFailed: true,
   };
 }
 
@@ -243,23 +290,55 @@ export function parseDisplayHardwareForensics(params: {
   const spec = lookupModelSpec(modelCode);
   const expectedPanelType = spec?.panel || 'Samsung AMOLED / PLS';
   const expectedMaxHz = spec?.maxHz ?? null;
+  const expectedMaxWidthPx = spec?.maxWidthPx ?? null;
   const hasUnderDisplayFpExpected = spec?.underDisplayFp ?? false;
 
   let resolution = 'Bilinmiyor';
+  let reportedMaxWidthPx: number | null = null;
   const resMatch =
     rawDisplay.match(/real\s+(\d{3,4})\s*x\s*(\d{3,4})/i) ||
+    rawDisplay.match(/Physical size:\s*(\d{3,4})x(\d{3,4})/i) ||
     rawDisplay.match(/width=(\d{3,4}),\s*height=(\d{3,4})/i);
   if (resMatch) {
     resolution = `${resMatch[1]} × ${resMatch[2]} px`;
+    const wVal = Math.min(parseInt(resMatch[1], 10), parseInt(resMatch[2], 10));
+    if (!Number.isNaN(wVal) && wVal >= 480) reportedMaxWidthPx = wVal;
   }
 
+  // Scan all supported display modes to catch native QHD+ width (1440p) even if phone is set to FHD+ mode!
+  const modeSizeMatches = [
+    ...rawDisplay.matchAll(/width=(\d{3,4}),\s*height=(\d{3,4})/gi),
+    ...rawDisplay.matchAll(/real\s+(\d{3,4})\s*x\s*(\d{3,4})/gi),
+    ...rawDisplay.matchAll(/Physical size:\s*(\d{3,4})x(\d{3,4})/gi),
+  ];
+  for (const m of modeSizeMatches) {
+    const a = parseInt(m[1], 10);
+    const b = parseInt(m[2], 10);
+    const shortSide = Math.min(a, b);
+    if (!Number.isNaN(shortSide) && shortSide >= 480 && shortSide <= 2500) {
+      if (reportedMaxWidthPx === null || shortSide > reportedMaxWidthPx) {
+        reportedMaxWidthPx = shortSide;
+      }
+    }
+  }
+
+  const resolutionDowngradeSuspected =
+    expectedMaxWidthPx !== null &&
+    expectedMaxWidthPx >= 1440 &&
+    reportedMaxWidthPx !== null &&
+    reportedMaxWidthPx <= 1120;
+
   let densityDpi: number | null = null;
-  const dpiMatch = rawDisplay.match(/density\s+(\d{3})\b/i);
+  const dpiMatch =
+    rawDisplay.match(/density\s+(\d{3})\b/i) ||
+    rawDisplay.match(/Physical density:\s*(\d{3})\b/i);
   if (dpiMatch) {
     densityDpi = parseInt(dpiMatch[1], 10);
   }
 
-  const fpsMatches = [...rawDisplay.matchAll(/(?:fps|refreshRate)=([0-9]+(?:\.[0-9]+)?)/gi)];
+  const fpsMatches = [
+    ...rawDisplay.matchAll(/(?:fps|refreshRate|vsyncRate)=([0-9]+(?:\.[0-9]+)?)/gi),
+  ];
   let reportedMaxHz: number | null = null;
   for (const m of fpsMatches) {
     const val = Math.round(parseFloat(m[1]));
@@ -325,13 +404,19 @@ export function parseDisplayHardwareForensics(params: {
   let screenVerdict: ScreenOriginalityVerdict = 'basic_verified';
   let screenVerdictLabel = 'Temel Panel Doğrulandı (APK Testi Önerilir)';
 
-  if (hzMismatch || fpUidMatched === false || fpCalibrationOk === false) {
+  if (hzMismatch || resolutionDowngradeSuspected || fpUidMatched === false || fpCalibrationOk === false) {
     screenVerdict = 'suspicious';
     screenVerdictLabel = 'Yan Sanayi / Müdahaleli Ekran Şüphesi';
   } else if (fpUidMatched === true && fpCalibrationOk === true) {
     screenVerdict = 'original_likely';
     screenVerdictLabel = 'Donanım İmzası & FOD Eşleşmesi Orijinal';
-  } else if (expectedMaxHz !== null && reportedMaxHz !== null && reportedMaxHz >= expectedMaxHz) {
+  } else if (
+    expectedMaxHz !== null &&
+    expectedMaxHz >= 90 &&
+    reportedMaxHz !== null &&
+    reportedMaxHz >= expectedMaxHz
+  ) {
+    // Only 90Hz/120Hz panels provide high-Hz originality signal; 60Hz==60Hz cannot prove originality!
     screenVerdict = 'original_likely';
     screenVerdictLabel = `${reportedMaxHz} Hz Panel İmzası Doğrulandı`;
   }
@@ -345,6 +430,9 @@ export function parseDisplayHardwareForensics(params: {
     reportedMaxHz,
     expectedMaxHz,
     hzMismatch,
+    expectedMaxWidthPx,
+    reportedMaxWidthPx,
+    resolutionDowngradeSuspected,
     touchIcVendor,
     hasUnderDisplayFpExpected,
     fpSensorModel,
@@ -364,6 +452,55 @@ let cachedReport: DeviceInspectionReport | null = null;
 let cachedCompanionInstalled = false;
 let cachedAtMs = 0;
 let activeSerialForTests: string | null = null;
+let tunnelEstablishedSerial: string | null = null;
+const initializedSessionSerials = new Set<string>();
+let activePollPromise: Promise<AdbPollState> | null = null;
+
+export function parseAdbDevicesList(raw: string): ConnectedAdbDevice[] {
+  const devices: ConnectedAdbDevice[] = [];
+  const lines = raw
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith('List of devices') && !l.startsWith('*'));
+
+  for (const line of lines) {
+    const parts = line.split(/\s+/);
+    if (parts.length < 2) continue;
+    const serial = parts[0];
+    const state = parts[1];
+    const modelMatch = line.match(/model:([^\s]+)/i);
+    devices.push({
+      serial,
+      state,
+      modelHint: modelMatch ? modelMatch[1].replace(/_/g, ' ') : undefined,
+    });
+  }
+  return devices;
+}
+
+export function selectTargetAdbDevice(
+  devices: ConnectedAdbDevice[],
+  preferredSerial?: string
+): ConnectedAdbDevice | null {
+  if (devices.length === 0) return null;
+  if (preferredSerial) {
+    const exact = devices.find((d) => d.serial === preferredSerial);
+    if (exact) return exact;
+  }
+  // Prefer ready physical USB devices (non-emulator) over offline/unauthorized/emulators
+  const readyPhysical = devices.find(
+    (d) => d.state === 'device' && !d.serial.startsWith('emulator-')
+  );
+  if (readyPhysical) return readyPhysical;
+
+  const anyReady = devices.find((d) => d.state === 'device');
+  if (anyReady) return anyReady;
+
+  const anyUnauthorized = devices.find((d) => d.state === 'unauthorized');
+  if (anyUnauthorized) return anyUnauthorized;
+
+  return devices[0];
+}
 
 async function getInstalledCompanionVersion(serial: string): Promise<number> {
   const out = await runAdbSafe(
@@ -386,14 +523,35 @@ async function pullLatestTelemetryFromDevice(serial: string): Promise<CompanionA
     3500
   );
   if (rawFile && rawFile.trim().startsWith('{')) {
-    ingestApkTelemetryPayload(rawFile.trim());
+    ingestApkTelemetryPayload(rawFile.trim(), serial);
   }
-  return getLatestApkTelemetry();
+  return getLatestApkTelemetry(serial);
+}
+
+async function installCompanionApkRobust(serial: string, apkPath: string): Promise<void> {
+  try {
+    await runAdb(['-s', serial, 'install', '-r', '-g', apkPath], 25000);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const stderr = String((err as { stderr?: unknown })?.stderr || '');
+    const combined = `${msg} ${stderr}`;
+    if (
+      combined.includes('INSTALL_FAILED_UPDATE_INCOMPATIBLE') ||
+      combined.includes('INSTALL_FAILED_VERSION_DOWNGRADE') ||
+      combined.includes('signatures do not match')
+    ) {
+      await runAdbSafe(['-s', serial, 'uninstall', COMPANION_PACKAGE], '', 10000);
+      await runAdb(['-s', serial, 'install', '-g', apkPath], 25000);
+    } else {
+      throw err;
+    }
+  }
 }
 
 async function ensureCompanionInstalledAndTunnelled(serial: string): Promise<void> {
   const port = await ensureApkTelemetryServer();
   await runAdb(['-s', serial, 'reverse', `tcp:${port}`, `tcp:${port}`], 4000);
+  tunnelEstablishedSerial = serial;
 
   const installedVer = await getInstalledCompanionVersion(serial);
   if (installedVer < COMPANION_REQUIRED_VERSION) {
@@ -401,7 +559,7 @@ async function ensureCompanionInstalledAndTunnelled(serial: string): Promise<voi
     if (!fs.existsSync(apkPath)) {
       throw new Error(`SamCheck APK dosyası bulunamadı: ${apkPath}`);
     }
-    await runAdb(['-s', serial, 'install', '-r', '-g', apkPath], 25000);
+    await installCompanionApkRobust(serial, apkPath);
     cachedCompanionInstalled = true;
   } else {
     await runAdb([
@@ -414,11 +572,32 @@ async function ensureCompanionInstalledAndTunnelled(serial: string): Promise<voi
   }
 }
 
-export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<AdbPollState> {
+export async function pollConnectedSamsungDevice(
+  forceRefresh = false,
+  preferredSerial?: string
+): Promise<AdbPollState> {
+  if (!forceRefresh && activePollPromise) {
+    return activePollPromise;
+  }
+  const run = pollConnectedSamsungDeviceInternal(forceRefresh, preferredSerial);
+  activePollPromise = run;
+  try {
+    return await run;
+  } finally {
+    if (activePollPromise === run) {
+      activePollPromise = null;
+    }
+  }
+}
+
+async function pollConnectedSamsungDeviceInternal(
+  forceRefresh = false,
+  preferredSerial?: string
+): Promise<AdbPollState> {
   let devicesOut: string;
   try {
     // Allow up to 10s on first run (Windows Defender scans adb.exe when daemon starts for the first time)
-    devicesOut = await runAdb(['devices'], 10000);
+    devicesOut = await runAdb(['devices', '-l'], 10000);
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT') {
@@ -434,31 +613,37 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
     };
   }
 
-  const lines = devicesOut
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith('List of devices') && !l.startsWith('*'));
+  const availableDevices = parseAdbDevicesList(devicesOut);
 
-  if (lines.length === 0) {
+  if (availableDevices.length === 0) {
     cachedReportSerial = null;
     cachedReport = null;
     cachedCompanionInstalled = false;
     activeSerialForTests = null;
+    tunnelEstablishedSerial = null;
+    setActiveTelemetrySerial(null);
     resetApkTelemetry();
-    return { status: 'disconnected' };
+    return { status: 'disconnected', availableDevices: [] };
   }
 
-  const parts = lines[0].split(/\s+/);
-  const adbSerial = parts[0];
-  const state = parts[1];
+  const target = selectTargetAdbDevice(availableDevices, preferredSerial);
+  if (!target) {
+    return { status: 'disconnected', availableDevices };
+  }
+
+  const adbSerial = target.serial;
+  const state = target.state;
 
   if (state === 'unauthorized') {
     cachedReportSerial = null;
     cachedReport = null;
     activeSerialForTests = null;
+    tunnelEstablishedSerial = null;
+    setActiveTelemetrySerial(null);
     return {
       status: 'unauthorized',
       adbSerial,
+      availableDevices,
     };
   }
 
@@ -466,21 +651,43 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
     return {
       status: 'connecting',
       adbSerial,
+      availableDevices,
     };
   }
 
   if (state !== 'device') {
     return {
       status: 'disconnected',
+      availableDevices,
     };
   }
 
-  activeSerialForTests = adbSerial;
+  // Device switch isolation: clear stale telemetry when switching to a different serial
+  if (activeSerialForTests !== adbSerial) {
+    activeSerialForTests = adbSerial;
+    setActiveTelemetrySerial(adbSerial);
+    tunnelEstablishedSerial = null;
+    cachedReportSerial = null;
+    cachedReport = null;
+    cachedCompanionInstalled = false;
+  }
 
-  // Keep USB reverse tunnel alive
-  ensureApkTelemetryServer()
-    .then((port) => runAdb(['-s', adbSerial, 'reverse', `tcp:${port}`, `tcp:${port}`], 3000))
-    .catch(() => {});
+  // First time seeing this phone in this session: remove any leftover telemetry from previous days/sellers
+  if (!initializedSessionSerials.has(adbSerial)) {
+    initializedSessionSerials.add(adbSerial);
+    resetApkTelemetry();
+    await runAdbSafe(['-s', adbSerial, 'shell', `rm -f ${TELEMETRY_DEVICE_PATH} || true`], '', 3000);
+  }
+
+  // Establish USB reverse tunnel once per connected serial (not on every 1.5s poll!)
+  if (tunnelEstablishedSerial !== adbSerial) {
+    tunnelEstablishedSerial = adbSerial;
+    ensureApkTelemetryServer()
+      .then((port) => runAdb(['-s', adbSerial, 'reverse', `tcp:${port}`, `tcp:${port}`], 3000))
+      .catch(() => {
+        tunnelEstablishedSerial = null;
+      });
+  }
 
   const nowMs = Date.now();
   if (
@@ -493,6 +700,7 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
     return {
       status: 'connected',
       adbSerial,
+      availableDevices,
       report: cachedReport,
       companionInstalled: cachedCompanionInstalled,
       apkTelemetry,
@@ -504,33 +712,53 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
       rawProps,
       rawBattery,
       rawDf,
-      rawRootCheck,
+      rawRootAndSelinux,
       rawDisplay,
       rawTouchVendor,
       rawFingerprint,
       rawCameras,
       rawSensors,
+      rawDevicePolicy,
       installedVersion,
       apkTelemetry,
     ] = await Promise.all([
       runAdb(['-s', adbSerial, 'shell', 'getprop']),
       runAdb(['-s', adbSerial, 'shell', 'dumpsys', 'battery']),
       runAdbSafe(['-s', adbSerial, 'shell', 'df', '-k', '/data']),
-      runAdbSafe(['-s', adbSerial, 'shell', 'which su 2>/dev/null || echo clean'], 'clean'),
-      runAdbSafe(['-s', adbSerial, 'shell', 'dumpsys display | head -n 45 || true']),
-      runAdbSafe(['-s', adbSerial, 'shell', 'cat /sys/class/sec/tsp/vendor 2>/dev/null || true']),
-      runAdbSafe(['-s', adbSerial, 'shell', 'dumpsys fingerprint 2>/dev/null | head -n 25 || true']),
+      runAdbSafe(
+        [
+          '-s',
+          adbSerial,
+          'shell',
+          'echo "SU=$(which su 2>/dev/null || true)"; echo "SELINUX=$(getenforce 2>/dev/null || true)"; echo "MAGISK=$(pm list packages com.topjohnwu.magisk 2>/dev/null || true)"',
+        ],
+        ''
+      ),
       runAdbSafe([
         '-s',
         adbSerial,
         'shell',
-        'dumpsys media.camera 2>/dev/null | head -n 12 || true',
+        'wm size 2>/dev/null; wm density 2>/dev/null; dumpsys display 2>/dev/null | grep -iE "DisplayDeviceInfo|mBaseDisplayInfo|DisplayInfo|supportedModes|modes \\[\\{|real [0-9]+ x [0-9]+|density [0-9]+|fps=|refreshRate=|vsyncRate=" | head -n 45 || true',
+      ]),
+      runAdbSafe(['-s', adbSerial, 'shell', 'cat /sys/class/sec/tsp/vendor 2>/dev/null || true']),
+      runAdbSafe(['-s', adbSerial, 'shell', 'dumpsys fingerprint 2>/dev/null | head -n 45 || true']),
+      runAdbSafe([
+        '-s',
+        adbSerial,
+        'shell',
+        'dumpsys media.camera 2>/dev/null | grep -i "Number of camera devices" | head -n 5 || true',
       ]),
       runAdbSafe([
         '-s',
         adbSerial,
         'shell',
-        'dumpsys sensorservice 2>/dev/null | head -n 90 || true',
+        'dumpsys sensorservice 2>/dev/null | grep -iE "Total [0-9]+ h/w sensors|proximity|light|gyroscope|pressure|barometer" | head -n 120 || true',
+      ]),
+      runAdbSafe([
+        '-s',
+        adbSerial,
+        'shell',
+        'dumpsys device_policy 2>/dev/null | grep -iE "Device Owner:|mDeviceOwner" | head -n 10 || true',
       ]),
       getInstalledCompanionVersion(adbSerial),
       pullLatestTelemetryFromDevice(adbSerial),
@@ -540,6 +768,14 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
     cachedCompanionInstalled = companionInstalled;
 
     const props = parseGetpropOutput(rawProps);
+
+    const manufacturer =
+      props['ro.product.manufacturer'] ||
+      props['ro.product.vendor.manufacturer'] ||
+      props['ro.product.brand'] ||
+      '';
+    const isSamsungDevice =
+      manufacturer === '' || manufacturer.toLowerCase().includes('samsung');
 
     const modelCode =
       props['ro.product.model'] ||
@@ -552,7 +788,7 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
       props['ro.product.marketname'] ||
       props['ro.vendor.config.marketing_name'];
 
-    const marketingName = resolveMarketingName(modelCode, marketingProp);
+    const marketingName = resolveMarketingName(modelCode, marketingProp, manufacturer);
 
     const serialNumber =
       props['ril.serialnumber'] ||
@@ -560,13 +796,15 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
       props['ro.boot.serialno'] ||
       adbSerial;
 
-    const mfg = decodeManufactureDate(serialNumber, props['ril.manufacturedate']);
+    const mfg = decodeManufactureDate(
+      serialNumber,
+      props['ril.manufacturedate'] || props['ril.rfcal_date']
+    );
 
     let cscRaw =
       props['ro.csc.sales_code'] ||
       props['ril.sales_code'] ||
       props['persist.audio.sales_code'] ||
-      props['ro.boot.activatedid'] ||
       '';
     if (!cscRaw && props['persist.sys.omc_etcpath']) {
       const segs = props['persist.sys.omc_etcpath'].split('/').filter(Boolean);
@@ -576,26 +814,46 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
       }
     }
 
+    // Bootloader / factory activation CSC — crucial for detecting SamFw CSC spoofing!
+    const activatedCscRaw =
+      props['ro.boot.activatedid'] || props['ro.boot.carrierid'] || '';
+
+    if (!cscRaw && activatedCscRaw) {
+      cscRaw = activatedCscRaw;
+    }
+
     const originInfo = classifyOrigin(
       modelCode,
       cscRaw,
-      props['ro.csc.countryiso_code'] || props['gsm.sim.operator.iso-country']
+      props['ro.csc.countryiso_code'] || props['gsm.sim.operator.iso-country'],
+      activatedCscRaw
     );
 
-    const warrantyRaw =
+    const basebandVersion = props['gsm.version.baseband'] || null;
+    const imeiCertStatus = props['ril.cert_status'] || props['ro.ril.cert_status'] || null;
+
+    const warrantyRaw = (
       props['ro.boot.warranty_bit'] ||
       props['ro.warranty_bit'] ||
       props['ro.vendor.boot.warranty_bit'] ||
-      '';
+      ''
+    ).trim();
 
     let knoxTripped: boolean | null = null;
     let knoxRawValue = 'Okunamadı';
-    if (warrantyRaw === '0' || warrantyRaw === '0x0') {
-      knoxTripped = false;
-      knoxRawValue = '0x0 (Orijinal)';
-    } else if (warrantyRaw === '1' || warrantyRaw === '0x1') {
-      knoxTripped = true;
-      knoxRawValue = '0x1 (Tetiklenmiş)';
+    if (warrantyRaw !== '') {
+      const wNum = warrantyRaw.toLowerCase().startsWith('0x')
+        ? parseInt(warrantyRaw, 16)
+        : parseInt(warrantyRaw, 10);
+      if (!Number.isNaN(wNum)) {
+        if (wNum === 0) {
+          knoxTripped = false;
+          knoxRawValue = '0x0 (Orijinal)';
+        } else {
+          knoxTripped = true;
+          knoxRawValue = `0x${wNum.toString(16)} (Tetiklenmiş)`;
+        }
+      }
     }
 
     const flashLockedRaw = props['ro.boot.flash.locked'];
@@ -607,10 +865,38 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
       bootloaderLocked = false;
     }
 
+    const vbmetaState = (props['ro.boot.vbmeta.device_state'] || '').toLowerCase();
+    const vbmetaUnlocked =
+      vbmetaState === 'unlocked' ? true : vbmetaState === 'locked' ? false : null;
+
+    const knoxGuardState =
+      props['knox.kg.state'] ||
+      props['ro.boot.kg.state'] ||
+      props['persist.sys.knox.kg.state'] ||
+      null;
+
+    const mdmOwnerDetected =
+      /Device Owner:\s*\S+/i.test(rawDevicePolicy) &&
+      !/Device Owner:\s*null/i.test(rawDevicePolicy);
+
+    let suPath = '';
+    let selinuxEnforcing: boolean | null = null;
+    let hasMagiskPkg = false;
+    for (const line of rawRootAndSelinux.split('\n')) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('SU=')) suPath = trimmed.slice(3).trim();
+      else if (trimmed.startsWith('SELINUX=')) {
+        const sVal = trimmed.slice(8).trim().toLowerCase();
+        if (sVal === 'enforcing') selinuxEnforcing = true;
+        else if (sVal === 'permissive' || sVal === 'disabled') selinuxEnforcing = false;
+      } else if (trimmed.startsWith('MAGISK=')) {
+        if (trimmed.includes('com.topjohnwu.magisk')) hasMagiskPkg = true;
+      }
+    }
+
     const buildTags = props['ro.build.tags'] || 'release-keys';
     const isOfficialRom = buildTags.includes('release-keys') && props['ro.debuggable'] !== '1';
-    const rootTrimmed = rawRootCheck.trim();
-    const isRooted = rootTrimmed !== '' && rootTrimmed !== 'clean' && rootTrimmed.includes('/su');
+    const isRooted = suPath.includes('/su') || hasMagiskPkg;
 
     const androidVersion = props['ro.build.version.release']
       ? `Android ${props['ro.build.version.release']}`
@@ -628,21 +914,21 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
     let healthPercent = batParsed.healthPercent;
     let cycleCount = batParsed.cycleCount;
     if (healthPercent === null || cycleCount === null) {
-      const sysfsOut = await runAdb([
-        '-s',
-        adbSerial,
-        'shell',
-        'cat /sys/class/power_supply/battery/fg_asoc /sys/class/power_supply/battery/battery_cycle 2>/dev/null || true',
-      ]).catch(() => '');
-      const nums = sysfsOut
-        .split('\n')
-        .map((s) => parseInt(s.trim(), 10))
-        .filter((n) => !Number.isNaN(n));
-      if (healthPercent === null && nums[0] !== undefined && nums[0] > 0 && nums[0] <= 100) {
-        healthPercent = nums[0];
+      const sysfsOut = await runAdbSafe(
+        [
+          '-s',
+          adbSerial,
+          'shell',
+          'echo "ASOC=$(cat /sys/class/power_supply/battery/fg_asoc 2>/dev/null || true)"; echo "CYCLE=$(cat /sys/class/power_supply/battery/battery_cycle 2>/dev/null || true)"',
+        ],
+        ''
+      );
+      const fallback = parseSysfsBatteryFallback(sysfsOut);
+      if (healthPercent === null && fallback.healthPercent !== null) {
+        healthPercent = fallback.healthPercent;
       }
-      if (cycleCount === null && nums[1] !== undefined && nums[1] >= 0) {
-        cycleCount = nums[1];
+      if (cycleCount === null && fallback.cycleCount !== null) {
+        cycleCount = fallback.cycleCount;
       }
     }
 
@@ -662,11 +948,15 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
       identity: {
         marketingName,
         modelCode,
+        manufacturer: manufacturer || undefined,
+        isSamsungDevice,
         serialNumber,
         manufactureDateLabel: mfg.label,
         manufactureYear: mfg.year,
         manufactureMonth: mfg.month,
         ...originInfo,
+        basebandVersion,
+        imeiCertStatus,
       },
       software: {
         androidVersion,
@@ -681,11 +971,15 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
         verifiedBootState,
         isRooted,
         isOfficialRom,
-        selinuxEnforcing: null,
+        selinuxEnforcing,
+        knoxGuardState,
+        mdmOwnerDetected,
+        vbmetaUnlocked,
       },
       battery: {
         healthPercent,
         healthStatusLabel: classifyBatteryHealthLabel(healthPercent, batParsed.healthCode),
+        androidHealthCode: batParsed.healthCode ?? null,
         cycleCount,
         currentLevelPercent: batParsed.level,
         temperatureCelsius: batParsed.tempCelsius,
@@ -705,6 +999,7 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
     return {
       status: 'connected',
       adbSerial,
+      availableDevices,
       report,
       companionInstalled,
       apkTelemetry,
@@ -713,6 +1008,7 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
     return {
       status: 'error',
       adbSerial,
+      availableDevices,
       errorMessage:
         err instanceof Error
           ? `Cihaz verileri okunurken hata oluştu: ${err.message}`
@@ -727,7 +1023,7 @@ async function launchApkWithTab(serial: string, startTab: string): Promise<void>
     '-s',
     serial,
     'shell',
-    `input keyevent KEYCODE_WAKEUP; am start -W -n ${COMPANION_ACTIVITY} --es start_tab ${startTab}`,
+    `input keyevent KEYCODE_WAKEUP; am start -W -n ${COMPANION_ACTIVITY} --es start_tab ${startTab} --es device_serial ${serial}`,
   ]);
 }
 
@@ -750,19 +1046,20 @@ export async function runForcedHardwareTest(
       }
       const port = await ensureApkTelemetryServer();
       await runAdb(['-s', serial, 'reverse', `tcp:${port}`, `tcp:${port}`], 4000);
-      await runAdb(['-s', serial, 'install', '-r', '-g', apkPath], 25000);
+      tunnelEstablishedSerial = serial;
+      await installCompanionApkRobust(serial, apkPath);
       cachedCompanionInstalled = true;
       await runAdb([
         '-s',
         serial,
         'shell',
-        `input keyevent KEYCODE_WAKEUP; am start -W -n ${COMPANION_ACTIVITY} --es start_tab dashboard`,
+        `input keyevent KEYCODE_WAKEUP; am start -W -n ${COMPANION_ACTIVITY} --es start_tab dashboard --es device_serial ${serial}`,
       ]);
       return {
         ok: true,
         companionInstalled: true,
         message:
-          'SamCheck Test APK (v2.0) telefona kuruldu ve açıldı! Telefondaki 8 testin sonuçları anında buraya yansır.',
+          'SamCheck Test APK (v2.1) telefona kuruldu ve açıldı! Telefondaki 8 testin sonuçları anında buraya yansır.',
       };
     }
 

@@ -146,9 +146,10 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
           <div>
             <h2>SamCheck Yardımcı APK Donanım Testleri (8 Adım • Canlı Senkronize)</h2>
             <p className="card-subtitle">
-              Aşağıdaki 8 testin tamamı telefona kurulan <strong>SamCheck Test APK (v2.0)</strong>{' '}
+              Aşağıdaki 8 testin tamamı telefona kurulan <strong>SamCheck Test APK (v2.1)</strong>{' '}
               içinde aynı sırayla yer alır. Telefonda tamamladığınız her test otomatik olarak buraya
-              işlenir.
+              işlenir ve <strong>Kusurlu</strong> işaretlenen parçalar genel güven puanına doğrudan
+              yansır.
             </p>
           </div>
         </div>
@@ -173,7 +174,7 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
         <div className="apk-control-info">
           <div className="apk-status-line">
             <Smartphone size={18} className="text-accent" />
-            <strong>SamCheck Android Test Uygulaması (v2.0)</strong>
+            <strong>SamCheck Android Test Uygulaması (v2.1)</strong>
             <span
               className={`status-pill ${
                 isDemo
@@ -190,7 +191,7 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
                 : apkTelemetry
                 ? 'APK Bağlı • Canlı Geri Bildirim Aktif'
                 : companionInstalled
-                ? 'Telefonda Kurulu (v2.0)'
+                ? 'Telefonda Kurulu (v2.1)'
                 : 'Kurulum / Güncelleme Hazır'}
             </span>
           </div>

@@ -24,16 +24,24 @@ export interface SmartRiskFinding {
 export interface DeviceIdentity {
   marketingName: string;
   modelCode: string;
+  manufacturer?: string;
+  isSamsungDevice?: boolean;
   serialNumber: string;
   manufactureDateLabel: string;
   manufactureYear: number | null;
   manufactureMonth: number | null;
   cscCode: string;
   cscCountryLabel: string;
+  activatedCscCode?: string | null;
+  cscTampered?: boolean;
   origin: OriginClassification;
   originBadgeText: string;
   originDetailText: string;
   hardwareRegionHint: string | null;
+  imei1?: string | null;
+  imei2?: string | null;
+  basebandVersion?: string | null;
+  imeiCertStatus?: string | null;
 }
 
 export interface DeviceSecurity {
@@ -44,14 +52,18 @@ export interface DeviceSecurity {
   isRooted: boolean;
   isOfficialRom: boolean;
   selinuxEnforcing: boolean | null;
+  knoxGuardState?: string | null;
+  mdmOwnerDetected?: boolean;
+  vbmetaUnlocked?: boolean | null;
 }
 
 export interface DeviceBattery {
   healthPercent: number | null;
   healthStatusLabel: string;
+  androidHealthCode?: number | null;
   cycleCount: number | null;
   currentLevelPercent: number;
-  temperatureCelsius: number;
+  temperatureCelsius: number | null;
   isCharging: boolean;
   chargingSource: string;
   calibrationDateLabel?: string | null;
@@ -64,6 +76,7 @@ export interface DeviceStorage {
   usedGb: number;
   freeGb: number;
   usedPercent: number;
+  readFailed?: boolean;
 }
 
 export interface DeviceSoftware {
@@ -84,6 +97,9 @@ export interface DeviceDisplayHardware {
   reportedMaxHz: number | null;
   expectedMaxHz: number | null;
   hzMismatch: boolean;
+  expectedMaxWidthPx?: number | null;
+  reportedMaxWidthPx?: number | null;
+  resolutionDowngradeSuspected?: boolean;
   touchIcVendor: string | null;
   hasUnderDisplayFpExpected: boolean;
   fpSensorModel: string | null;
@@ -147,6 +163,7 @@ export interface PhysicalCheckItem {
 }
 
 export interface CompanionApkTelemetry {
+  deviceSerial?: string;
   updatedAtMs: number;
   liveHz: number;
   physicalInches: number;
@@ -204,13 +221,37 @@ export interface ForcedActionResult {
   companionInstalled?: boolean;
 }
 
+export interface ConnectedAdbDevice {
+  serial: string;
+  state: string;
+  modelHint?: string;
+}
+
 export interface AdbPollState {
   status: ConnectionStatus;
   adbSerial?: string;
+  availableDevices?: ConnectedAdbDevice[];
   errorMessage?: string;
   report?: DeviceInspectionReport;
   companionInstalled?: boolean;
   apkTelemetry?: CompanionApkTelemetry | null;
+}
+
+export interface SavedInspectionHistoryEntry {
+  id: string;
+  savedAtIso: string;
+  marketingName: string;
+  modelCode: string;
+  serialNumber: string;
+  imei1: string;
+  imei2: string;
+  verdict: OverallVerdict;
+  verdictTitle: string;
+  score: number;
+  report: DeviceInspectionReport;
+  physicalChecks: PhysicalCheckItem[];
+  expertNote: string;
+  apkTelemetry: CompanionApkTelemetry | null;
 }
 
 export interface DemoScenarioSummary {

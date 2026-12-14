@@ -23,7 +23,7 @@ export const DEFAULT_PHYSICAL_CHECKS: PhysicalCheckItem[] = [
     id: 'proximity-light-sensors',
     category: '3. Sensörler',
     label: 'Ekran Altı Yakınlık, Işık (Lüx) ve Hareket (Jiroskop / İvme) Sensörleri',
-    hint: 'Ne Yapmalısınız: Telefonda 3. karta geçin; avucunuzu üst ahizeye 1 sn yaklaştırıp çekin, ışığı kapatıp açın ve telefonu hafifçe sallayın. Sensörler tepki verince bu satır otomatik "Sağlam" olur.',
+    hint: 'Ne Yapmalısınız: Telefonda 3. karta geçin; telefonu elinizde dik tutup (kulağa götürür gibi — sanal yakınlık sensörlü A/M serisi için önemlidir) avucunuzu üst ahizeye 1 sn yaklaştırıp çekin, ışığı kapatıp açın ve telefonu hafifçe sallayın. Sensörler tepki verince bu satır otomatik "Sağlam" olur.',
     status: 'unchecked',
     forcedAction: 'apk_sensors_test',
     forcedActionLabel: '3. APK Sensörleri Göster',

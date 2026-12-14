@@ -15,6 +15,8 @@ interface ReportModalProps {
   physicalChecks: PhysicalCheckItem[];
   expertNote: string;
   apkTelemetry?: CompanionApkTelemetry | null;
+  imei1?: string;
+  imei2?: string;
 }
 
 export const ReportModal: React.FC<ReportModalProps> = ({
@@ -24,6 +26,8 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   physicalChecks,
   expertNote,
   apkTelemetry,
+  imei1 = '',
+  imei2 = '',
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
@@ -154,6 +158,8 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             physicalChecks={physicalChecks}
             expertNote={expertNote}
             apkTelemetry={apkTelemetry}
+            imei1={imei1}
+            imei2={imei2}
           />
         </div>
       </div>

@@ -5,50 +5,60 @@ export interface SamsungModelSpec {
   panel: string;
   maxHz: number;
   underDisplayFp: boolean;
+  maxWidthPx?: number;
 }
 
 /**
  * Known Samsung model prefixes -> Marketing name + Factory Screen Originality specs
- * (Expected panel technology, factory maximum refresh rate Hz, and under-display fingerprint sensor presence).
+ * (Expected panel technology, factory maximum refresh rate Hz, native width px, and under-display fingerprint sensor presence).
  */
 const SAMSUNG_MODEL_SPECS: Record<string, SamsungModelSpec> = {
-  // Galaxy S25 series
-  'SM-S938': { name: 'Galaxy S25 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-S936': { name: 'Galaxy S25+', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-S931': { name: 'Galaxy S25', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
+  // Galaxy S26 series (2026)
+  'SM-S948': { name: 'Galaxy S26 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-S946': { name: 'Galaxy S26+', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-S941': { name: 'Galaxy S26', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  // Galaxy S25 series (2025)
+  'SM-S938': { name: 'Galaxy S25 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-S937': { name: 'Galaxy S25 Edge', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-S936': { name: 'Galaxy S25+', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-S931': { name: 'Galaxy S25', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-S731': { name: 'Galaxy S25 FE', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
   // Galaxy S24 series
-  'SM-S928': { name: 'Galaxy S24 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-S926': { name: 'Galaxy S24+', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-S921': { name: 'Galaxy S24', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-S721': { name: 'Galaxy S24 FE', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
+  'SM-S928': { name: 'Galaxy S24 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-S926': { name: 'Galaxy S24+', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-S921': { name: 'Galaxy S24', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-S721': { name: 'Galaxy S24 FE', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
   // Galaxy S23 series
-  'SM-S918': { name: 'Galaxy S23 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-S916': { name: 'Galaxy S23+', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-S911': { name: 'Galaxy S23', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-S711': { name: 'Galaxy S23 FE', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
+  'SM-S918': { name: 'Galaxy S23 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-S916': { name: 'Galaxy S23+', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-S911': { name: 'Galaxy S23', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-S711': { name: 'Galaxy S23 FE', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
   // Galaxy S22 series
-  'SM-S908': { name: 'Galaxy S22 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-S906': { name: 'Galaxy S22+', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-S901': { name: 'Galaxy S22', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
+  'SM-S908': { name: 'Galaxy S22 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-S906': { name: 'Galaxy S22+', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-S901': { name: 'Galaxy S22', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
   // Galaxy S21 series
-  'SM-G998': { name: 'Galaxy S21 Ultra 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-G996': { name: 'Galaxy S21+ 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-G991': { name: 'Galaxy S21 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-G990': { name: 'Galaxy S21 FE 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
+  'SM-G998': { name: 'Galaxy S21 Ultra 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-G996': { name: 'Galaxy S21+ 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-G991': { name: 'Galaxy S21 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-G990': { name: 'Galaxy S21 FE 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
   // Galaxy S20 series
-  'SM-G988': { name: 'Galaxy S20 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-G986': { name: 'Galaxy S20+ 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-G985': { name: 'Galaxy S20+', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-G981': { name: 'Galaxy S20 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-G980': { name: 'Galaxy S20', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-G780': { name: 'Galaxy S20 FE', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true },
-  'SM-G781': { name: 'Galaxy S20 FE 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true },
+  'SM-G988': { name: 'Galaxy S20 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-G986': { name: 'Galaxy S20+ 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-G985': { name: 'Galaxy S20+', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-G981': { name: 'Galaxy S20 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-G980': { name: 'Galaxy S20', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-G780': { name: 'Galaxy S20 FE', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-G781': { name: 'Galaxy S20 FE 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
   // Galaxy S10 series
-  'SM-G975': { name: 'Galaxy S10+', panel: 'Dynamic AMOLED', maxHz: 60, underDisplayFp: true },
-  'SM-G973': { name: 'Galaxy S10', panel: 'Dynamic AMOLED', maxHz: 60, underDisplayFp: true },
-  'SM-G970': { name: 'Galaxy S10e', panel: 'Dynamic AMOLED', maxHz: 60, underDisplayFp: false },
-  'SM-G770': { name: 'Galaxy S10 Lite', panel: 'Super AMOLED Plus', maxHz: 60, underDisplayFp: true },
+  'SM-G975': { name: 'Galaxy S10+', panel: 'Dynamic AMOLED', maxHz: 60, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-G973': { name: 'Galaxy S10', panel: 'Dynamic AMOLED', maxHz: 60, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-G970': { name: 'Galaxy S10e', panel: 'Dynamic AMOLED', maxHz: 60, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-G770': { name: 'Galaxy S10 Lite', panel: 'Super AMOLED Plus', maxHz: 60, underDisplayFp: true, maxWidthPx: 1080 },
   // Galaxy Z Fold / Flip
+  'SM-F966': { name: 'Galaxy Z Fold7', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: false },
+  'SM-F761': { name: 'Galaxy Z Flip7', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: false },
+  'SM-F751': { name: 'Galaxy Z Flip7 FE', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: false },
   'SM-F956': { name: 'Galaxy Z Fold6', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: false },
   'SM-F741': { name: 'Galaxy Z Flip6', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: false },
   'SM-F946': { name: 'Galaxy Z Fold5', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: false },
@@ -58,51 +68,61 @@ const SAMSUNG_MODEL_SPECS: Record<string, SamsungModelSpec> = {
   'SM-F926': { name: 'Galaxy Z Fold3 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: false },
   'SM-F711': { name: 'Galaxy Z Flip3 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: false },
   // Galaxy Note series
-  'SM-N986': { name: 'Galaxy Note20 Ultra 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-N985': { name: 'Galaxy Note20 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true },
-  'SM-N981': { name: 'Galaxy Note20 5G', panel: 'Super AMOLED Plus', maxHz: 60, underDisplayFp: true },
-  'SM-N980': { name: 'Galaxy Note20', panel: 'Super AMOLED Plus', maxHz: 60, underDisplayFp: true },
-  'SM-N975': { name: 'Galaxy Note10+', panel: 'Dynamic AMOLED', maxHz: 60, underDisplayFp: true },
-  'SM-N970': { name: 'Galaxy Note10', panel: 'Dynamic AMOLED', maxHz: 60, underDisplayFp: true },
-  'SM-N770': { name: 'Galaxy Note10 Lite', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true },
+  'SM-N986': { name: 'Galaxy Note20 Ultra 5G', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-N985': { name: 'Galaxy Note20 Ultra', panel: 'Dynamic AMOLED 2X', maxHz: 120, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-N981': { name: 'Galaxy Note20 5G', panel: 'Super AMOLED Plus', maxHz: 60, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-N980': { name: 'Galaxy Note20', panel: 'Super AMOLED Plus', maxHz: 60, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-N975': { name: 'Galaxy Note10+', panel: 'Dynamic AMOLED', maxHz: 60, underDisplayFp: true, maxWidthPx: 1440 },
+  'SM-N970': { name: 'Galaxy Note10', panel: 'Dynamic AMOLED', maxHz: 60, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-N770': { name: 'Galaxy Note10 Lite', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true, maxWidthPx: 1080 },
   // Galaxy A series (2019 - 2026 popular TR models)
-  'SM-A556': { name: 'Galaxy A55 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true },
-  'SM-A356': { name: 'Galaxy A35 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true },
-  'SM-A256': { name: 'Galaxy A25 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: false },
-  'SM-A155': { name: 'Galaxy A15', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: false },
-  'SM-A156': { name: 'Galaxy A15 5G', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: false },
-  'SM-A546': { name: 'Galaxy A54 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true },
-  'SM-A346': { name: 'Galaxy A34 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true },
-  'SM-A245': { name: 'Galaxy A24', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: false },
-  'SM-A145': { name: 'Galaxy A14', panel: 'PLS LCD', maxHz: 60, underDisplayFp: false },
-  'SM-A146': { name: 'Galaxy A14 5G', panel: 'PLS LCD', maxHz: 90, underDisplayFp: false },
-  'SM-A536': { name: 'Galaxy A53 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true },
-  'SM-A336': { name: 'Galaxy A33 5G', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: true },
-  'SM-A736': { name: 'Galaxy A73 5G', panel: 'Super AMOLED Plus', maxHz: 120, underDisplayFp: true },
-  'SM-A235': { name: 'Galaxy A23', panel: 'PLS LCD', maxHz: 90, underDisplayFp: false },
-  'SM-A528': { name: 'Galaxy A52s 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true },
-  'SM-A526': { name: 'Galaxy A52 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true },
-  'SM-A525': { name: 'Galaxy A52', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: true },
-  'SM-A725': { name: 'Galaxy A72', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: true },
-  'SM-A325': { name: 'Galaxy A32', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: true },
-  'SM-A715': { name: 'Galaxy A71', panel: 'Super AMOLED Plus', maxHz: 60, underDisplayFp: true },
-  'SM-A515': { name: 'Galaxy A51', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true },
-  'SM-A315': { name: 'Galaxy A31', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true },
-  'SM-A705': { name: 'Galaxy A70', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true },
-  'SM-A507': { name: 'Galaxy A50s', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true },
-  'SM-A505': { name: 'Galaxy A50', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true },
-  'SM-A307': { name: 'Galaxy A30s', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true },
-  'SM-A305': { name: 'Galaxy A30', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: false },
-  'SM-A205': { name: 'Galaxy A20', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: false },
+  'SM-A566': { name: 'Galaxy A56 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A366': { name: 'Galaxy A36 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A266': { name: 'Galaxy A26 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-A165': { name: 'Galaxy A16', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-A166': { name: 'Galaxy A16 5G', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-A065': { name: 'Galaxy A06', panel: 'PLS LCD', maxHz: 60, underDisplayFp: false, maxWidthPx: 720 },
+  'SM-A057': { name: 'Galaxy A05s', panel: 'PLS LCD', maxHz: 90, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-A055': { name: 'Galaxy A05', panel: 'PLS LCD', maxHz: 60, underDisplayFp: false, maxWidthPx: 720 },
+  'SM-A556': { name: 'Galaxy A55 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A356': { name: 'Galaxy A35 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A256': { name: 'Galaxy A25 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-A155': { name: 'Galaxy A15', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-A156': { name: 'Galaxy A15 5G', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-A546': { name: 'Galaxy A54 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A346': { name: 'Galaxy A34 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A245': { name: 'Galaxy A24', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-A145': { name: 'Galaxy A14', panel: 'PLS LCD', maxHz: 60, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-A146': { name: 'Galaxy A14 5G', panel: 'PLS LCD', maxHz: 90, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-A536': { name: 'Galaxy A53 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A336': { name: 'Galaxy A33 5G', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A736': { name: 'Galaxy A73 5G', panel: 'Super AMOLED Plus', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A235': { name: 'Galaxy A23', panel: 'PLS LCD', maxHz: 90, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-A528': { name: 'Galaxy A52s 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A526': { name: 'Galaxy A52 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A525': { name: 'Galaxy A52', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A725': { name: 'Galaxy A72', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A325': { name: 'Galaxy A32', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A715': { name: 'Galaxy A71', panel: 'Super AMOLED Plus', maxHz: 60, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A515': { name: 'Galaxy A51', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A315': { name: 'Galaxy A31', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A705': { name: 'Galaxy A70', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A507': { name: 'Galaxy A50s', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A505': { name: 'Galaxy A50', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-A307': { name: 'Galaxy A30s', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: true, maxWidthPx: 720 },
+  'SM-A305': { name: 'Galaxy A30', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-A205': { name: 'Galaxy A20', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: false, maxWidthPx: 720 },
   // Galaxy M series
-  'SM-M556': { name: 'Galaxy M55 5G', panel: 'Super AMOLED+', maxHz: 120, underDisplayFp: true },
-  'SM-M346': { name: 'Galaxy M34 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: false },
-  'SM-M146': { name: 'Galaxy M14 5G', panel: 'PLS LCD', maxHz: 90, underDisplayFp: false },
-  'SM-M536': { name: 'Galaxy M53 5G', panel: 'Super AMOLED+', maxHz: 120, underDisplayFp: false },
-  'SM-M336': { name: 'Galaxy M33 5G', panel: 'TFT LCD', maxHz: 120, underDisplayFp: false },
-  'SM-M526': { name: 'Galaxy M52 5G', panel: 'Super AMOLED+', maxHz: 120, underDisplayFp: false },
-  'SM-M515': { name: 'Galaxy M51', panel: 'Super AMOLED Plus', maxHz: 60, underDisplayFp: false },
-  'SM-M315': { name: 'Galaxy M31', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: false },
+  'SM-M556': { name: 'Galaxy M55 5G', panel: 'Super AMOLED+', maxHz: 120, underDisplayFp: true, maxWidthPx: 1080 },
+  'SM-M356': { name: 'Galaxy M35 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-M346': { name: 'Galaxy M34 5G', panel: 'Super AMOLED', maxHz: 120, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-M156': { name: 'Galaxy M15 5G', panel: 'Super AMOLED', maxHz: 90, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-M146': { name: 'Galaxy M14 5G', panel: 'PLS LCD', maxHz: 90, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-M536': { name: 'Galaxy M53 5G', panel: 'Super AMOLED+', maxHz: 120, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-M336': { name: 'Galaxy M33 5G', panel: 'TFT LCD', maxHz: 120, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-M526': { name: 'Galaxy M52 5G', panel: 'Super AMOLED+', maxHz: 120, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-M515': { name: 'Galaxy M51', panel: 'Super AMOLED Plus', maxHz: 60, underDisplayFp: false, maxWidthPx: 1080 },
+  'SM-M315': { name: 'Galaxy M31', panel: 'Super AMOLED', maxHz: 60, underDisplayFp: false, maxWidthPx: 1080 },
 };
 
 const CSC_REGION_MAP: Record<string, { label: string; isTurkey: boolean }> = {
@@ -161,8 +181,25 @@ export function lookupModelSpec(modelCode: string): SamsungModelSpec | null {
   return SAMSUNG_MODEL_SPECS[prefix7] || null;
 }
 
-export function resolveMarketingName(modelCode: string, propMarketingName?: string): string {
+export function resolveMarketingName(
+  modelCode: string,
+  propMarketingName?: string,
+  manufacturer?: string
+): string {
   const cleanedProp = (propMarketingName || '').trim();
+  const cleanMfg = (manufacturer || '').trim();
+  const isNonSamsung =
+    cleanMfg.length > 0 && !cleanMfg.toLowerCase().includes('samsung');
+
+  if (isNonSamsung) {
+    if (cleanedProp && cleanedProp.length > 2) {
+      return cleanedProp.toLowerCase().startsWith(cleanMfg.toLowerCase())
+        ? cleanedProp
+        : `${cleanMfg} ${cleanedProp}`;
+    }
+    return `${cleanMfg} ${modelCode.trim()}`.trim();
+  }
+
   if (cleanedProp && cleanedProp.length > 2 && !cleanedProp.startsWith('SM-')) {
     return cleanedProp.startsWith('Samsung') ? cleanedProp : `Samsung ${cleanedProp}`;
   }
@@ -211,10 +248,13 @@ export function detectHardwareRegionFromModel(modelCode: string): {
 export function classifyOrigin(
   modelCode: string,
   cscCodeRaw: string,
-  countryIsoRaw?: string
+  countryIsoRaw?: string,
+  activatedCscRaw?: string
 ): {
   cscCode: string;
   cscCountryLabel: string;
+  activatedCscCode: string | null;
+  cscTampered: boolean;
   origin: OriginClassification;
   originBadgeText: string;
   originDetailText: string;
@@ -222,21 +262,42 @@ export function classifyOrigin(
 } {
   const csc = (cscCodeRaw || '').trim().toUpperCase();
   const iso = (countryIsoRaw || '').trim().toUpperCase();
+  const actClean = (activatedCscRaw || '').trim().toUpperCase();
+  const activatedCscCode =
+    /^[A-Z0-9]{3}$/.test(actClean) && actClean !== 'UNK' && actClean !== 'NON' ? actClean : null;
   const hw = detectHardwareRegionFromModel(modelCode);
 
   if (hw.isStrictlyForeignHardware) {
     const cscInfo = CSC_REGION_MAP[csc];
     const regionDesc = hw.regionLabel || 'Yurtdışı Donanım';
+    const tampered = csc === 'TUR';
     return {
       cscCode: csc || 'BİLİNMİYOR',
       cscCountryLabel: cscInfo ? `${cscInfo.label} (${regionDesc})` : regionDesc,
+      activatedCscCode,
+      cscTampered: tampered,
       origin: 'FOREIGN',
-      originBadgeText: 'Yurtdışı Cihazı',
-      originDetailText:
-        csc === 'TUR'
-          ? `Dikkat: Yazılım kodu TUR görünse de donanım modeli (${modelCode}) yurtdışı üretimdir.`
-          : `${regionDesc} (${csc || 'Yurtdışı'}). Türkiye resmi distribütör cihazı değildir.`,
+      originBadgeText: tampered ? 'Yurtdışı (Bölge Kodu Değiştirilmiş)' : 'Yurtdışı Cihazı',
+      originDetailText: tampered
+        ? `Dikkat: Yazılım kodu TUR görünse de donanım modeli (${modelCode}) yurtdışı üretimdir.`
+        : `${regionDesc} (${csc || 'Yurtdışı'}). Türkiye resmi distribütör cihazı değildir.`,
       hardwareRegionHint: hw.regionLabel,
+    };
+  }
+
+  // SamFw / CSC-change spoofing detection: active CSC is TUR, but bootloader factory activation CSC is foreign!
+  if (csc === 'TUR' && activatedCscCode && activatedCscCode !== 'TUR') {
+    const actInfo = CSC_REGION_MAP[activatedCscCode];
+    const actDesc = actInfo ? `${actInfo.label} [${activatedCscCode}]` : activatedCscCode;
+    return {
+      cscCode: 'TUR',
+      cscCountryLabel: `Aktif: TUR • Fabrika İlk Bölgesi: ${actDesc}`,
+      activatedCscCode,
+      cscTampered: true,
+      origin: 'FOREIGN',
+      originBadgeText: 'Yurtdışı (Bölge Kodu Değiştirilmiş)',
+      originDetailText: `Dikkat: Aktif yazılım kodu TUR görünse de cihazın fabrika ilk aktivasyon kodu (${activatedCscCode}) yurtdışı çıkışlıdır. Bölge kodu yazılımla (SamFw vb.) sonradan TUR yapılmış olabilir.`,
+      hardwareRegionHint: `Fabrika İlk Bölge Kodu: ${activatedCscCode}`,
     };
   }
 
@@ -244,6 +305,8 @@ export function classifyOrigin(
     return {
       cscCode: 'TUR',
       cscCountryLabel: 'Türkiye (TUR)',
+      activatedCscCode,
+      cscTampered: false,
       origin: 'TR_OFFICIAL',
       originBadgeText: 'Türkiye Cihazı (TR)',
       originDetailText: 'Samsung Türkiye resmi bölge kodu (TUR) doğrulandı.',
@@ -256,6 +319,8 @@ export function classifyOrigin(
     return {
       cscCode: csc,
       cscCountryLabel: `${info.label} [${csc}]`,
+      activatedCscCode,
+      cscTampered: false,
       origin: info.isTurkey ? 'TR_OFFICIAL' : 'FOREIGN',
       originBadgeText: info.isTurkey ? 'Türkiye Cihazı (TR)' : 'Yurtdışı Cihazı',
       originDetailText: info.isTurkey
@@ -270,6 +335,8 @@ export function classifyOrigin(
     return {
       cscCode: csc,
       cscCountryLabel: isTrIso ? `Türkiye / Özel Kod [${csc}]` : `Yurtdışı Bölge Kodu [${csc}]`,
+      activatedCscCode,
+      cscTampered: false,
       origin: 'FOREIGN',
       originBadgeText: 'Yurtdışı Cihazı',
       originDetailText: `Cihazın bölge kodu "${csc}" olarak kayıtlı (Samsung Türkiye resmi kodu TUR değildir).`,
@@ -280,6 +347,8 @@ export function classifyOrigin(
   return {
     cscCode: 'BİLİNMİYOR',
     cscCountryLabel: 'Tespit Edilemedi',
+    activatedCscCode,
+    cscTampered: false,
     origin: 'UNKNOWN',
     originBadgeText: 'Menşei Doğrulanamadı',
     originDetailText: 'Bölge (CSC) bilgisi cihazdan okunamadı. IMEI üzerinden kontrol ediniz.',
@@ -325,7 +394,8 @@ export function decodeManufactureDate(
       X: 2024,
       Y: 2025,
       Z: 2026,
-      A: 2026,
+      A: 2027,
+      B: 2028,
     };
 
     const monthMap: Record<string, number> = {
@@ -426,7 +496,44 @@ export function classifyBatteryHealthLabel(
       return 'Arızalı / Ölü';
     case 5:
       return 'Aşırı Voltaj';
+    case 7:
+      return 'Aşırı Soğuk / Sensör Hatası';
     default:
       return 'Bilinmiyor';
   }
+}
+
+export function validateImeiLuhn(raw: string): {
+  valid: boolean;
+  cleaned: string;
+  reason?: string;
+} {
+  const cleaned = (raw || '').replace(/\D/g, '');
+  if (cleaned.length === 0) {
+    return { valid: true, cleaned: '' };
+  }
+  if (cleaned.length !== 15) {
+    return { valid: false, cleaned, reason: 'IMEI numarası tam 15 rakam olmalıdır.' };
+  }
+  if (/^(\d)\1{14}$/.test(cleaned)) {
+    return { valid: false, cleaned, reason: 'Geçersiz tekrarlı IMEI numarası.' };
+  }
+
+  let sum = 0;
+  for (let i = 0; i < 15; i++) {
+    let digit = parseInt(cleaned[i], 10);
+    if (i % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+  }
+  if (sum % 10 !== 0) {
+    return {
+      valid: false,
+      cleaned,
+      reason: 'IMEI kontrol basamağı (Luhn) hatalı — rakamları *#06# ekranından tekrar kontrol edin.',
+    };
+  }
+  return { valid: true, cleaned };
 }

@@ -5,14 +5,23 @@ import {
   formatOneUiVersion,
   inferMarketingStorageGb,
   resolveMarketingName,
+  validateImeiLuhn,
 } from '../shared/samsungDatabase';
-import { EDEVLET_IMEI_URL } from '../shared/riskEngine';
-import { createDemoReport } from '../shared/demoDevices';
 import {
+  EDEVLET_IMEI_URL,
+  evaluateDeviceRisks,
+  recomputeReportWithPhysicalChecks,
+} from '../shared/riskEngine';
+import { createDemoReport } from '../shared/demoDevices';
+import { DEFAULT_PHYSICAL_CHECKS } from '../shared/physicalChecklistData';
+import {
+  parseAdbDevicesList,
   parseBatteryDumpsys,
   parseDfDataOutput,
   parseDisplayHardwareForensics,
   parseGetpropOutput,
+  parseSysfsBatteryFallback,
+  selectTargetAdbDevice,
 } from '../../electron/adbService';
 
 describe('SamCheck Samsung Database & Serial Decoder', () => {
@@ -152,9 +161,127 @@ describe('SamCheck Smart Risk Engine & Demo Scenarios', () => {
     expect(imeiWarning?.actionUrl).toBe(EDEVLET_IMEI_URL);
   });
 
-  it('detects potential battery replacement when old phone has unusually low cycle count', () => {
+  it('detects potential battery replacement when old phone has unusually low cycle count and avoids contradicting healthy card', () => {
     const replaced = createDemoReport('battery-replaced-s21');
     const note = replaced.findings.find((f) => f.id === 'battery-replaced-low-cycle');
     expect(note).toBeDefined();
+    expect(replaced.findings.some((f) => f.id === 'battery-healthy')).toBe(false);
+  });
+
+  it('lowers score and changes verdict from clean to risky when physical hardware tests fail', () => {
+    const clean = createDemoReport('clean-tr-s24u');
+    expect(clean.verdict).toBe('clean');
+    expect(clean.score).toBe(100);
+
+    const failedChecks = DEFAULT_PHYSICAL_CHECKS.map((item) =>
+      item.id === 'amoled-black-burnin' || item.id === 'microphone-db'
+        ? { ...item, status: 'fail' as const }
+        : item
+    );
+    const updated = recomputeReportWithPhysicalChecks(clean, failedChecks);
+    expect(updated.verdict).toBe('risky');
+    expect(updated.score).toBeLessThanOrEqual(60);
+    expect(updated.findings.some((f) => f.id === 'physical-fail-amoled-black-burnin')).toBe(true);
+    expect(updated.findings.some((f) => f.id === 'physical-fail-microphone-db')).toBe(true);
+  });
+
+  it('detects SamFw CSC spoofing when active CSC is TUR but bootloader activatedid is foreign', () => {
+    const spoofed = classifyOrigin('SM-S928B/DS', 'TUR', 'TR', 'MID');
+    expect(spoofed.origin).toBe('FOREIGN');
+    expect(spoofed.cscTampered).toBe(true);
+    expect(spoofed.activatedCscCode).toBe('MID');
+  });
+
+  it('never misreads battery_cycle as healthPercent when fg_asoc is missing in sysfs fallback', () => {
+    const res = parseSysfsBatteryFallback('ASOC=\nCYCLE=14\n');
+    expect(res.healthPercent).toBeNull();
+    expect(res.cycleCount).toBe(14);
+  });
+
+  it('preserves 0°C and negative thermistor readings and flags broken temperature sensor & dead battery', () => {
+    const zeroTemp = parseBatteryDumpsys('level: 50\ntemperature: 0\nhealth: 4\n');
+    expect(zeroTemp.tempCelsius).toBe(0);
+    expect(zeroTemp.healthCode).toBe(4);
+
+    const negTemp = parseBatteryDumpsys('level: 50\ntemperature: -200\nhealth: 2\n');
+    expect(negTemp.tempCelsius).toBe(-20);
+
+    const base = createDemoReport('clean-tr-s24u');
+    const evalRes = evaluateDeviceRisks({
+      ...base,
+      battery: {
+        ...base.battery,
+        healthPercent: null,
+        androidHealthCode: 4,
+        temperatureCelsius: -20,
+      },
+    });
+    expect(evalRes.verdict).toBe('risky');
+    expect(evalRes.findings.some((f) => f.id === 'battery-dead-health-code')).toBe(true);
+    expect(evalRes.findings.some((f) => f.id === 'battery-thermistor-cold')).toBe(true);
+  });
+
+  it('does not mark 60Hz phone as original_likely without FOD match, and catches QHD+ to FHD downgrade', () => {
+    const a50NoFod = parseDisplayHardwareForensics({
+      modelCode: 'SM-A505F',
+      rawDisplay: 'real 1080 x 2340, modes [{id=1, width=1080, height=2340, fps=60.0}], density 420',
+      rawTouchVendor: '',
+      rawFingerprint: '',
+      rawCameras: '',
+      rawSensors: '',
+    });
+    expect(a50NoFod.screenVerdict).toBe('basic_verified');
+
+    const fakeUltraFhd = parseDisplayHardwareForensics({
+      modelCode: 'SM-S928B/DS',
+      rawDisplay: 'real 1080 x 2340, modes [{id=1, width=1080, height=2340, fps=120.0}], density 420',
+      rawTouchVendor: '',
+      rawFingerprint: '',
+      rawCameras: '',
+      rawSensors: '',
+    });
+    expect(fakeUltraFhd.resolutionDowngradeSuspected).toBe(true);
+    expect(fakeUltraFhd.screenVerdict).toBe('suspicious');
+  });
+
+  it('flags readFailed on empty df output instead of faking 128 GB, and prioritizes physical ready ADB device', () => {
+    const badDf = parseDfDataOutput('');
+    expect(badDf.readFailed).toBe(true);
+    expect(badDf.marketingCapacityGb).toBe(0);
+
+    const devs = parseAdbDevicesList(
+      'List of devices attached\n192.168.1.9:5555 offline\nemulator-5554 device product:sdk\nR5CX614TR9K device model:SM_S928B\n'
+    );
+    expect(devs.length).toBe(3);
+    const chosen = selectTargetAdbDevice(devs);
+    expect(chosen?.serial).toBe('R5CX614TR9K');
+  });
+
+  it('supports 2025-2026 Samsung models, non-Samsung names, IMEI Luhn validation, and SELinux/MDM risks', () => {
+    expect(resolveMarketingName('SM-A566B')).toBe('Samsung Galaxy A56 5G');
+    expect(resolveMarketingName('SM-S948B')).toBe('Samsung Galaxy S26 Ultra');
+    expect(resolveMarketingName('2312DRA50G', 'Redmi Note 13', 'Xiaomi')).toBe(
+      'Xiaomi Redmi Note 13'
+    );
+    expect(decodeManufactureDate('R5CZ112AB3C').year).toBe(2026);
+    expect(decodeManufactureDate('R5CA112AB3C').year).toBe(2027);
+
+    expect(validateImeiLuhn('490154203237518').valid).toBe(true);
+    expect(validateImeiLuhn('490154203237519').valid).toBe(false);
+    expect(validateImeiLuhn('12345').valid).toBe(false);
+
+    const base = createDemoReport('clean-tr-s24u');
+    const secEval = evaluateDeviceRisks({
+      ...base,
+      security: {
+        ...base.security,
+        selinuxEnforcing: false,
+        mdmOwnerDetected: true,
+        knoxGuardState: 'Locked',
+      },
+    });
+    expect(secEval.verdict).toBe('risky');
+    expect(secEval.findings.some((f) => f.id === 'selinux-permissive')).toBe(true);
+    expect(secEval.findings.some((f) => f.id === 'knox-guard-mdm-lock')).toBe(true);
   });
 });

@@ -10,6 +10,8 @@ interface ReportSheetProps {
   physicalChecks: PhysicalCheckItem[];
   expertNote: string;
   apkTelemetry?: CompanionApkTelemetry | null;
+  imei1?: string;
+  imei2?: string;
 }
 
 export function formatTurkishDateTime(iso: string): string {
@@ -29,9 +31,19 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
   physicalChecks,
   expertNote,
   apkTelemetry,
+  imei1 = '',
+  imei2 = '',
 }) => {
   const checkedPhysical = physicalChecks.filter((item) => item.status !== 'unchecked');
   const dh = report.displayHardware;
+  const displayImei1 = (imei1 || report.identity.imei1 || '').trim();
+  const displayImei2 = (imei2 || report.identity.imei2 || '').trim();
+  const kgUpper = (report.security.knoxGuardState || '').trim().toUpperCase();
+  const isKgRisky =
+    kgUpper === 'LOCKED' ||
+    kgUpper === 'PRENORMAL' ||
+    kgUpper === 'ACTIVE' ||
+    kgUpper === 'BLINKING';
 
   const verdictClass =
     report.verdict === 'clean'
@@ -100,10 +112,22 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
             </div>
             <div>
               <dt>Menşei Durumu</dt>
-              <dd>
+              <dd className={report.identity.origin === 'FOREIGN' ? 'r-bad' : report.identity.origin === 'TR_OFFICIAL' ? 'r-good' : 'r-muted'}>
                 <strong>{report.identity.originBadgeText}</strong> ({report.identity.cscCountryLabel})
               </dd>
             </div>
+            <div>
+              <dt>IMEI 1</dt>
+              <dd className={displayImei1 ? 'mono' : 'r-muted'}>
+                {displayImei1 || 'Belirtilmedi (*#06# ile kontrol edin)'}
+              </dd>
+            </div>
+            {displayImei2 && (
+              <div>
+                <dt>IMEI 2</dt>
+                <dd className="mono">{displayImei2}</dd>
+              </div>
+            )}
           </dl>
         </section>
 
@@ -112,7 +136,15 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
           <dl className="report-dl">
             <div>
               <dt>Knox Güvenlik Sayacı</dt>
-              <dd className={report.security.knoxTripped ? 'r-bad' : 'r-good'}>
+              <dd
+                className={
+                  report.security.knoxTripped === true
+                    ? 'r-bad'
+                    : report.security.knoxTripped === false
+                    ? 'r-good'
+                    : 'r-muted'
+                }
+              >
                 {report.security.knoxTripped === true
                   ? 'BOZULMUŞ / MÜDAHALELİ (0x1)'
                   : report.security.knoxTripped === false
@@ -122,7 +154,15 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
             </div>
             <div>
               <dt>Önyükleyici (Bootloader)</dt>
-              <dd className={report.security.bootloaderLocked === false ? 'r-bad' : 'r-good'}>
+              <dd
+                className={
+                  report.security.bootloaderLocked === false
+                    ? 'r-bad'
+                    : report.security.bootloaderLocked === true
+                    ? 'r-good'
+                    : 'r-muted'
+                }
+              >
                 {report.security.bootloaderLocked === false
                   ? 'AÇIK (Kilidi Kaldırılmış)'
                   : report.security.bootloaderLocked === true
@@ -131,9 +171,30 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
               </dd>
             </div>
             <div>
-              <dt>Root (Yetkisiz Erişim)</dt>
-              <dd className={report.security.isRooted ? 'r-bad' : 'r-good'}>
-                {report.security.isRooted ? 'TESPİT EDİLDİ (Riskli)' : 'YOK (Temiz)'}
+              <dt>Root &amp; SELinux</dt>
+              <dd
+                className={
+                  report.security.isRooted || report.security.selinuxEnforcing === false
+                    ? 'r-bad'
+                    : 'r-good'
+                }
+              >
+                {report.security.isRooted ? 'ROOT VAR (Riskli)' : 'Root Yok'} • SELinux:{' '}
+                {report.security.selinuxEnforcing === true
+                  ? 'Enforcing'
+                  : report.security.selinuxEnforcing === false
+                  ? 'PERMISSIVE!'
+                  : 'Bilinmiyor'}
+              </dd>
+            </div>
+            <div>
+              <dt>Knox Guard / Kurumsal Kilit</dt>
+              <dd className={report.security.mdmOwnerDetected || isKgRisky ? 'r-bad' : 'r-good'}>
+                {report.security.mdmOwnerDetected
+                  ? 'KURUMSAL MDM AKTİF (RİSKLİ!)'
+                  : isKgRisky
+                  ? `KNOX GUARD KİLİTLİ (${report.security.knoxGuardState})`
+                  : 'Yok (Serbest Cihaz)'}
               </dd>
             </div>
             <div>
@@ -156,7 +217,15 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
           <dl className="report-dl">
             <div>
               <dt>Pil Sağlığı</dt>
-              <dd>
+              <dd
+                className={
+                  report.battery.fakeBatteryFlag ||
+                  report.battery.androidHealthCode === 4 ||
+                  (report.battery.healthPercent !== null && report.battery.healthPercent < 80)
+                    ? 'r-bad'
+                    : ''
+                }
+              >
                 <strong>
                   {report.battery.healthPercent !== null
                     ? `%${report.battery.healthPercent} (${report.battery.healthStatusLabel})`
@@ -180,16 +249,26 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
             )}
             <div>
               <dt>Anlık Şarj / Sıcaklık</dt>
-              <dd>
+              <dd
+                className={
+                  report.battery.temperatureCelsius !== null &&
+                  (report.battery.temperatureCelsius >= 41 || report.battery.temperatureCelsius <= 5)
+                    ? 'r-bad'
+                    : ''
+                }
+              >
                 %{report.battery.currentLevelPercent} •{' '}
-                {report.battery.temperatureCelsius.toFixed(1)} °C
+                {report.battery.temperatureCelsius !== null
+                  ? `${report.battery.temperatureCelsius.toFixed(1)} °C`
+                  : 'Okunamadı'}
               </dd>
             </div>
             <div>
               <dt>Depolama Alanı</dt>
-              <dd>
-                {report.storage.marketingCapacityGb} GB ({report.storage.usedGb} GB Dolu / %
-                {report.storage.usedPercent})
+              <dd className={report.storage.readFailed ? 'r-muted' : ''}>
+                {report.storage.readFailed
+                  ? 'Okunamadı'
+                  : `${report.storage.marketingCapacityGb} GB (${report.storage.usedGb} GB Dolu / %${report.storage.usedPercent})`}
               </dd>
             </div>
           </dl>
@@ -200,14 +279,25 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
           <dl className="report-dl">
             <div>
               <dt>Panel &amp; Çözünürlük</dt>
-              <dd>
+              <dd className={dh.resolutionDowngradeSuspected ? 'r-bad' : ''}>
                 {dh.expectedPanelType} ({dh.resolution})
               </dd>
             </div>
             <div>
               <dt>Yenileme Hızı (Hz)</dt>
-              <dd className={dh.hzMismatch ? 'r-bad' : 'r-good'}>
-                {dh.reportedMaxHz ? `${dh.reportedMaxHz} Hz` : '-'}
+              <dd
+                className={
+                  dh.hzMismatch
+                    ? 'r-bad'
+                    : dh.reportedMaxHz !== null &&
+                      dh.expectedMaxHz !== null &&
+                      dh.expectedMaxHz >= 90 &&
+                      dh.reportedMaxHz >= dh.expectedMaxHz
+                    ? 'r-good'
+                    : 'r-muted'
+                }
+              >
+                {dh.reportedMaxHz ? `${dh.reportedMaxHz} Hz` : 'Okunamadı'}
                 {dh.expectedMaxHz ? ` / Fabrika ${dh.expectedMaxHz} Hz` : ''}
               </dd>
             </div>
@@ -219,7 +309,7 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
                     ? 'r-bad'
                     : dh.fpUidMatched === true
                     ? 'r-good'
-                    : ''
+                    : 'r-muted'
                 }
               >
                 {dh.fpUidMatched === true && dh.fpCalibrationOk !== false
@@ -228,6 +318,8 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
                   ? 'UID Uyuşmazlığı (Değişmiş!)'
                   : dh.fpCalibrationOk === false
                   ? 'Kalibrasyon Hatası!'
+                  : dh.hasUnderDisplayFpExpected
+                  ? 'Otomatik Okunamadı (Elden Test Edin)'
                   : 'Standart / Kapasitif'}
               </dd>
             </div>
@@ -242,7 +334,15 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
               <>
                 <div>
                   <dt>APK Ekran &amp; Çoklu Dokunuş</dt>
-                  <dd className="r-good">
+                  <dd
+                    className={
+                      apkTelemetry.touchPass === false
+                        ? 'r-bad'
+                        : apkTelemetry.touchGridPassed && apkTelemetry.maxTouchPoints >= 5
+                        ? 'r-good'
+                        : ''
+                    }
+                  >
                     {apkTelemetry.physicalInches}&quot; ({apkTelemetry.xdpi}×{apkTelemetry.ydpi}{' '}
                     DPI) • {apkTelemetry.maxTouchPoints} Parmak • %{apkTelemetry.edgeCoveragePercent}{' '}
                     Izgara

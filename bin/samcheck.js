@@ -153,17 +153,43 @@ if (args.includes('--cli') || args.includes('--check')) {
       console.log(` Knox Sayacı  : ${r.security.knoxRawValue}`);
       console.log(
         ` Bootloader   : ${
-          r.security.bootloaderLocked === false ? 'AÇIK (Riskli)' : 'Kilitli (Güvenli)'
+          r.security.bootloaderLocked === false
+            ? 'AÇIK (Riskli)'
+            : r.security.bootloaderLocked === true
+            ? 'Kilitli (Güvenli)'
+            : 'Doğrulanamadı'
         }`
       );
+      console.log(
+        ` SELinux      : ${
+          r.security.selinuxEnforcing === true
+            ? 'Enforcing (Güvenli)'
+            : r.security.selinuxEnforcing === false
+            ? 'PERMISSIVE (Riskli!)'
+            : 'Okunamadı'
+        }`
+      );
+      if (r.security.mdmOwnerDetected || r.security.knoxGuardState) {
+        console.log(
+          ` Knox Guard   : ${r.security.knoxGuardState || '-'} • Kurumsal MDM: ${
+            r.security.mdmOwnerDetected ? 'AKTİF (RİSKLİ!)' : 'Yok'
+          }`
+        );
+      }
       console.log(` Root         : ${r.security.isRooted ? 'TESPİT EDİLDİ' : 'Yok (Temiz)'}`);
       console.log(
         ` Batarya      : %${r.battery.healthPercent ?? '?'} (${r.battery.healthStatusLabel}) • ${
           r.battery.cycleCount ?? '?'
-        } Döngü • %${r.battery.currentLevelPercent} • ${r.battery.temperatureCelsius}°C`
+        } Döngü • %${r.battery.currentLevelPercent} • ${
+          r.battery.temperatureCelsius !== null ? `${r.battery.temperatureCelsius}°C` : 'Okunamadı'
+        }`
       );
       console.log(
-        ` Depolama     : ${r.storage.marketingCapacityGb} GB (${r.storage.usedGb} GB Dolu / %${r.storage.usedPercent})`
+        ` Depolama     : ${
+          r.storage.readFailed
+            ? 'Okunamadı'
+            : `${r.storage.marketingCapacityGb} GB (${r.storage.usedGb} GB Dolu / %${r.storage.usedPercent})`
+        }`
       );
       console.log(
         ` Ekran/FOD    : ${dh.expectedPanelType} (${dh.reportedMaxHz ?? '?'} Hz) • Touch IC: ${

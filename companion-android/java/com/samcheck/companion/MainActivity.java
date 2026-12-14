@@ -69,6 +69,10 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private static final String TELEMETRY_URL = "http://127.0.0.1:18923/apk-telemetry";
     private static final String TELEMETRY_FILENAME = "samcheck_telemetry.json";
+    private static final int REQ_RECORD_AUDIO = 4001;
+
+    private String deviceSerial = "";
+    private String micPermissionError = "";
 
     // Separate executors so audio playback NEVER blocks telemetry delivery!
     private final ExecutorService telemetryPool = Executors.newSingleThreadExecutor();
@@ -241,6 +245,10 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private void handleLaunchIntent(Intent intent) {
         if (intent == null) return;
+        String extraSerial = intent.getStringExtra("device_serial");
+        if (extraSerial != null && !extraSerial.trim().isEmpty()) {
+            deviceSerial = extraSerial.trim();
+        }
         String tab = intent.getStringExtra("start_tab");
         if ("reset".equalsIgnoreCase(tab)) {
             resetAllTests();
@@ -342,6 +350,14 @@ public class MainActivity extends Activity implements SensorEventListener {
             isHdrSupported = hdr != null && hdr.getSupportedHdrTypes() != null
                     && hdr.getSupportedHdrTypes().length > 0;
             isWideColorGamut = display.isWideColorGamut();
+        }
+
+        if (sensorManager != null) {
+            hasProximity = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY) != null;
+            hasLight = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT) != null;
+            hasGyro = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null;
+            hasAccel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null;
+            hasBarometer = sensorManager.getDefaultSensor(Sensor.TYPE_PRESSURE) != null;
         }
 
         if (cameraManager != null) {
@@ -526,8 +542,10 @@ public class MainActivity extends Activity implements SensorEventListener {
             }
         }
 
-        // Auto-pass sensors verdict if proximity & (light or gyro) succeeded
-        if (sensorsVerdict == null && proximityPassed && (lightPassed || gyroPassed)) {
+        // Auto-pass sensors verdict: handle both physical proximity models and models without proximity sensor
+        boolean proxOk = !hasProximity || proximityPassed;
+        boolean secondaryOk = (hasLight && lightPassed) || (hasGyro && gyroPassed) || (!hasLight && !hasGyro && accelPassed);
+        if (sensorsVerdict == null && proxOk && secondaryOk) {
             sensorsVerdict = true;
             importantChange = true;
         }
@@ -697,8 +715,29 @@ public class MainActivity extends Activity implements SensorEventListener {
         });
     }
 
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_RECORD_AUDIO) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                micPermissionError = "";
+                startMicAmplitudeTest();
+            } else {
+                micPermissionError = "Mikrofon izni reddedildi — Ayarlardan izin verin.";
+                refreshDashboardLabels();
+            }
+        }
+    }
+
     private void startMicAmplitudeTest() {
         if (micTesting) return;
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            micPermissionError = "Mikrofon izni isteniyor — açılan pencereden 'İzin Ver'e dokunun.";
+            refreshDashboardLabels();
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO);
+            return;
+        }
+        micPermissionError = "";
         micTesting = true;
         currentMicDb = 0.0;
         refreshDashboardLabels();
@@ -926,7 +965,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         // 3. Proximity, Light & Motion Sensors
         card3Sensors = createCard(
                 "3. Ekran Altı Yakınlık, Işık ve Hareket Sensörleri",
-                "1) Avucunuzu telefonun üst ahize kısmına 1 sn yaklaştırıp çekin. 2) Sensörü elinizle kapatıp ışığa çevirin. 3) Telefonu sağa-sola hafifçe sallayın. Tepki veren sensörler otomatik yeşil ✅ olur.");
+                "1) Telefonu elinizde dik tutup (kulağa götürür gibi) avucunuzu üst ahizeye 1 sn yaklaştırıp çekin (A/M serisindeki sanal yakınlık sensörü için dik tutmak önemlidir). 2) Işığı elinizle kapatıp açın. 3) Telefonu sağa-sola hafifçe sallayın.");
         tvSensorsStatus = createStatusLine();
         card3Sensors.addView(tvSensorsStatus);
         Button btnStarHash = styledButton("İsterseniz Samsung *#0*# Menüsünü Aç", "#1E293B");
@@ -1117,7 +1156,9 @@ public class MainActivity extends Activity implements SensorEventListener {
         tvMicStatus.setText(String.format(Locale.US,
                 "Sonuç: %s\n• Durum: %s • Tepe Seviye: %.1f dB",
                 badge(micVerdict),
-                micTesting ? "DİNLENİYOR... Şimdi konuşun!" : (micAutoPassed ? "Ses Algılandı ✅" : "Bekleniyor"),
+                !micPermissionError.isEmpty()
+                        ? micPermissionError
+                        : (micTesting ? "DİNLENİYOR... Şimdi konuşun!" : (micAutoPassed ? "Ses Algılandı ✅" : "Bekleniyor")),
                 maxMicDb));
         micProgressBar.setProgress(Math.min(95, (int) Math.round(micTesting ? currentMicDb : maxMicDb)));
         highlightCard(card5Mic, micVerdict);
@@ -1154,6 +1195,9 @@ public class MainActivity extends Activity implements SensorEventListener {
     private JSONObject buildTelemetryJson() {
         JSONObject json = new JSONObject();
         try {
+            if (!deviceSerial.isEmpty()) {
+                json.put("deviceSerial", deviceSerial);
+            }
             json.put("updatedAtMs", System.currentTimeMillis());
             json.put("liveHz", liveChoreographerHz);
             json.put("physicalInches", physicalInches);
@@ -1463,10 +1507,12 @@ public class MainActivity extends Activity implements SensorEventListener {
                 }
             }
 
-            float btnW = dp(120);
-            float btnH = dp(42);
-            float gap = dp(10);
-            float yTop = h * 0.76f;
+            // Place Pass/Fail buttons inside the wide empty bottom-center triangle (y = 0.82h..0.89h, x = 0.22w..0.78w)
+            // so they NEVER overlap any perimeter or diagonal X cells!
+            float btnW = Math.min(dp(106), w * 0.26f);
+            float btnH = dp(40);
+            float gap = dp(8);
+            float yTop = h * 0.82f;
             passBtnRect.set(w / 2f - btnW - gap / 2f, yTop, w / 2f - gap / 2f, yTop + btnH);
             failBtnRect.set(w / 2f + gap / 2f, yTop, w / 2f + btnW + gap / 2f, yTop + btnH);
         }
@@ -1557,9 +1603,11 @@ public class MainActivity extends Activity implements SensorEventListener {
                 touchGridPercent = Math.round((hitCount * 100f) / targetCells.size());
                 if (touchGridPercent >= 98 && !touchGridCompleted) {
                     touchGridCompleted = true;
-                    if (touchVerdict == null && maxTouchPoints >= 5) {
-                        touchVerdict = true;
-                    }
+                    scheduleTelemetrySync(true);
+                }
+                // Auto-pass regardless of whether user finished grid first or placed 5+ fingers first!
+                if (touchGridCompleted && maxTouchPoints >= 5 && touchVerdict == null) {
+                    touchVerdict = true;
                     scheduleTelemetrySync(true);
                 }
             }

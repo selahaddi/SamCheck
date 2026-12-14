@@ -1,6 +1,6 @@
 {
   "name": "samcheck",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Samsung ikinci el cihaz ekspertiz, ekran orijinalliği ve yardımcı APK donanım analiz uygulaması",
   "main": "dist-electron/electron/main.js",
   "bin": {

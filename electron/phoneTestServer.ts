@@ -5,8 +5,24 @@ export const APK_TELEMETRY_PORT = 18923;
 
 let serverInstance: http.Server | null = null;
 let latestApkTelemetry: CompanionApkTelemetry | null = null;
+let activeTelemetrySerial: string | null = null;
 
-export function getLatestApkTelemetry(): CompanionApkTelemetry | null {
+export function setActiveTelemetrySerial(serial: string | null): void {
+  if (activeTelemetrySerial !== serial) {
+    activeTelemetrySerial = serial;
+    latestApkTelemetry = null;
+  }
+}
+
+export function getLatestApkTelemetry(expectedSerial?: string): CompanionApkTelemetry | null {
+  if (!latestApkTelemetry) return null;
+  if (
+    expectedSerial &&
+    latestApkTelemetry.deviceSerial &&
+    latestApkTelemetry.deviceSerial !== expectedSerial
+  ) {
+    return null;
+  }
   return latestApkTelemetry;
 }
 
@@ -14,16 +30,35 @@ export function resetApkTelemetry(): void {
   latestApkTelemetry = null;
 }
 
-export function ingestApkTelemetryPayload(rawJson: string): CompanionApkTelemetry | null {
+export function ingestApkTelemetryPayload(
+  rawJson: string,
+  fallbackSerial?: string
+): CompanionApkTelemetry | null {
   try {
     const p = JSON.parse(rawJson);
+    const incomingSerial =
+      (typeof p.deviceSerial === 'string' && p.deviceSerial.trim()) ||
+      fallbackSerial ||
+      activeTelemetrySerial ||
+      undefined;
+
+    // Ignore telemetry belonging to a different connected device
+    if (activeTelemetrySerial && incomingSerial && incomingSerial !== activeTelemetrySerial) {
+      return latestApkTelemetry;
+    }
+
     const incomingMs = Number(p.updatedAtMs) || Date.now();
     // Do not overwrite newer state with stale data unless incoming is newer or equal
-    if (latestApkTelemetry && incomingMs < latestApkTelemetry.updatedAtMs) {
+    if (
+      latestApkTelemetry &&
+      latestApkTelemetry.deviceSerial === incomingSerial &&
+      incomingMs < latestApkTelemetry.updatedAtMs
+    ) {
       return latestApkTelemetry;
     }
 
     latestApkTelemetry = {
+      deviceSerial: incomingSerial,
       updatedAtMs: incomingMs,
       liveHz: Number(p.liveHz) || 0,
       physicalInches: Number(p.physicalInches) || 0,

@@ -1,4 +1,5 @@
 import {
+  CompanionApkTelemetry,
   DeviceBattery,
   DeviceDisplayHardware,
   DeviceIdentity,
@@ -7,10 +8,19 @@ import {
   DeviceSoftware,
   DeviceStorage,
   OverallVerdict,
+  PhysicalCheckItem,
   SmartRiskFinding,
 } from './types';
 
 export const EDEVLET_IMEI_URL = 'https://www.turkiye.gov.tr/imei-sorgulama';
+
+const CRITICAL_PHYSICAL_IDS = new Set([
+  'amoled-black-burnin',
+  'multitouch-edge',
+  'earpiece-speaker',
+  'microphone-db',
+  'camera-torch-imei',
+]);
 
 export function evaluateDeviceRisks(params: {
   identity: DeviceIdentity;
@@ -19,6 +29,8 @@ export function evaluateDeviceRisks(params: {
   battery: DeviceBattery;
   storage: DeviceStorage;
   displayHardware: DeviceDisplayHardware;
+  physicalChecks?: PhysicalCheckItem[];
+  apkTelemetry?: CompanionApkTelemetry | null;
   referenceDate?: Date;
 }): {
   findings: SmartRiskFinding[];
@@ -31,13 +43,28 @@ export function evaluateDeviceRisks(params: {
     identity,
     security,
     battery,
+    storage,
     displayHardware,
+    physicalChecks = [],
+    apkTelemetry = null,
     referenceDate = new Date(),
   } = params;
   const findings: SmartRiskFinding[] = [];
   let score = 100;
 
-  // 1. Screen Originality & Under-Display Fingerprint Forensics
+  // 0. Non-Samsung device warning
+  if (identity.isSamsungDevice === false) {
+    score -= 15;
+    findings.push({
+      id: 'non-samsung-device',
+      severity: 'warning',
+      title: `Bu Cihaz Samsung Değil (${identity.manufacturer || 'Farklı Marka'})`,
+      description:
+        'SamCheck özellikle Samsung cihazların Knox, bölge kodu (CSC) ve ekran parmak izi verileri için tasarlanmıştır. Bu cihazda Samsung’a özel güvenlik ve menşei kontrolleri uygulanamaz.',
+    });
+  }
+
+  // 1. Screen Originality, Resolution Downgrade & Under-Display Fingerprint Forensics
   if (displayHardware.hzMismatch && displayHardware.expectedMaxHz && displayHardware.reportedMaxHz) {
     score -= 32;
     findings.push({
@@ -45,6 +72,20 @@ export function evaluateDeviceRisks(params: {
       severity: 'critical',
       title: `Yan Sanayi Ekran Şüphesi: Fabrika ${displayHardware.expectedMaxHz} Hz Yerine Maksimum ${displayHardware.reportedMaxHz} Hz Algılandı`,
       description: `${identity.marketingName} orijinalde ${displayHardware.expectedMaxHz} Hz (${displayHardware.expectedPanelType}) panel ile üretilir; ancak takılı ekran sisteme en fazla ${displayHardware.reportedMaxHz} Hz bildiriyor. Cihaza düşük yenileme hızlı yan sanayi ekran takılmış olma ihtimali çok yüksektir.`,
+    });
+  }
+
+  if (
+    displayHardware.resolutionDowngradeSuspected &&
+    displayHardware.expectedMaxWidthPx &&
+    displayHardware.reportedMaxWidthPx
+  ) {
+    score -= 25;
+    findings.push({
+      id: 'screen-resolution-downgrade',
+      severity: 'critical',
+      title: `Yan Sanayi Panel Şüphesi: Fabrika ${displayHardware.expectedMaxWidthPx}p Yerine En Fazla ${displayHardware.reportedMaxWidthPx}p Destekleniyor`,
+      description: `${identity.marketingName} orijinalde QHD+ (${displayHardware.expectedMaxWidthPx} px genişlik) ekran ile üretilir; ancak cihazdaki ekranın desteklediği en yüksek genişlik ${displayHardware.reportedMaxWidthPx} px görünüyor. Düşük çözünürlüklü yan sanayi ekran takılmış olabilir.`,
     });
   }
 
@@ -62,7 +103,8 @@ export function evaluateDeviceRisks(params: {
   } else if (
     displayHardware.fpUidMatched === true &&
     displayHardware.fpCalibrationOk === true &&
-    !displayHardware.hzMismatch
+    !displayHardware.hzMismatch &&
+    !displayHardware.resolutionDowngradeSuspected
   ) {
     findings.push({
       id: 'screen-fod-original',
@@ -78,18 +120,36 @@ export function evaluateDeviceRisks(params: {
     });
   }
 
-  // 2. Origin / Türkiye vs Yurtdışı check
+  // APK multi-touch hardware forensics
+  if (apkTelemetry && !apkTelemetry.hasJazzhandMultitouch && identity.isSamsungDevice !== false) {
+    score -= 10;
+    findings.push({
+      id: 'apk-limited-multitouch-driver',
+      severity: 'warning',
+      title: 'Sınırlı Çoklu Dokunmatik Sürücüsü Algılandı',
+      description:
+        'Yardımcı test uygulaması bu cihazda 5+ parmak çoklu dokunmatik sürücüsünün (Jazzhand) raporlanmadığını tespit etti. Yan sanayi ekran kontrolcüsü olabilir; 2. testte 5-10 parmak basarak mutlaka teyit edin.',
+    });
+  }
+
+  // 2. Origin / Türkiye vs Yurtdışı & SamFw CSC Spoofing check
   if (identity.origin === 'FOREIGN') {
-    score -= 22;
-    const isTamperedCsc = identity.cscCode === 'TUR' && identity.hardwareRegionHint !== null;
+    const isTamperedCsc =
+      Boolean(identity.cscTampered) ||
+      (identity.cscCode === 'TUR' &&
+        (identity.hardwareRegionHint !== null ||
+          Boolean(identity.activatedCscCode && identity.activatedCscCode !== 'TUR')));
+    score -= isTamperedCsc ? 28 : 22;
     findings.push({
       id: 'foreign-origin-imei',
       severity: isTamperedCsc ? 'critical' : 'warning',
       title: isTamperedCsc
-        ? 'Yurtdışı Donanım — Bölge Kodu (TUR) Sonradan Değiştirilmiş'
+        ? 'Yurtdışı Cihaz — Bölge Kodu (TUR) Sonradan Değiştirilmiş!'
         : 'Yurtdışı Cihazı — BTK / e-Devlet IMEI Kaydını Mutlaka Sorgulayın',
       description: isTamperedCsc
-        ? `Cihazın yazılım bölge kodu Türkiye (TUR) görünse de model numarası (${identity.modelCode}) ${identity.hardwareRegionHint} olduğunu gösteriyor. Satın almadan önce *#06# ile ekrandaki IMEI numarasını e-Devlet üzerinden kontrol edin.`
+        ? identity.activatedCscCode && identity.activatedCscCode !== 'TUR'
+          ? `Cihazın aktif yazılım bölge kodu Türkiye (TUR) görünse de fabrika ilk aktivasyon kodu "${identity.activatedCscCode}" (yurtdışı) olarak kayıtlıdır. Bölge kodu SamFw gibi bir araçla sonradan TUR yapılmış olabilir. Satın almadan önce *#06# ile ekrandaki IMEI numarasını mutlaka e-Devlet üzerinden sorgulayın.`
+          : `Cihazın yazılım bölge kodu Türkiye (TUR) görünse de model numarası (${identity.modelCode}) ${identity.hardwareRegionHint} olduğunu gösteriyor. Satın almadan önce *#06# ile ekrandaki IMEI numarasını e-Devlet üzerinden kontrol edin.`
         : `Bu telefon Samsung Türkiye distribütör çıkışlı değil (${identity.cscCountryLabel}). Kayıtsız yurtdışı cihazlar Türkiye'de yıl içinde sınırlı süre şebeke alır; ayrıca sonradan "server kaydı / IMEI atma" yapılıp yapılmadığını görmek için telefonda *#06# tuşlayıp çıkan IMEI'yi e-Devlet'te sorgulayın.`,
       actionLabel: "e-Devlet IMEI Sorgulama'yı Aç",
       actionUrl: EDEVLET_IMEI_URL,
@@ -117,7 +177,32 @@ export function evaluateDeviceRisks(params: {
     });
   }
 
-  // 3. Knox Warranty Bit (0x1)
+  // 2b. IMEI Certificate & Baseband integrity
+  if (identity.imeiCertStatus && identity.imeiCertStatus.toUpperCase() === 'NG') {
+    score -= 35;
+    findings.push({
+      id: 'imei-cert-ng',
+      severity: 'critical',
+      title: 'IMEI Sertifika Durumu Hatalı (NG) — Şebeke / IMEI Müdahalesi Şüphesi',
+      description:
+        'Telefonun modem/şebeke sertifikası "NG" (geçersiz) bildiriyor. Cihaza sonradan IMEI yaması (Patch Certificate) yapılmış veya modem dosyası bozulmuş olabilir; fabrika sıfırlaması sonrası şebeke tamamen gidebilir.',
+    });
+  } else if (
+    identity.basebandVersion !== undefined &&
+    identity.basebandVersion !== null &&
+    identity.basebandVersion.toLowerCase() === 'unknown'
+  ) {
+    score -= 15;
+    findings.push({
+      id: 'baseband-unknown',
+      severity: 'warning',
+      title: 'Modem / Anabant Sürümü Okunamıyor (Bilinmiyor)',
+      description:
+        'Cihazın şebeke modemi (Baseband) sürümü boş veya bilinmiyor dönüyor. Anakart şebeke arızası veya hatalı IMEI yazılımı riski için mutlaka SIM kart takıp arama testi yapın.',
+    });
+  }
+
+  // 3. Knox Warranty Bit (0x1 / unreadable) & Knox Guard / MDM Lock
   if (security.knoxTripped === true) {
     score -= 40;
     findings.push({
@@ -135,9 +220,37 @@ export function evaluateDeviceRisks(params: {
       description:
         'Cihazın donanımsal Knox güvenlik sayacı bozulmamış. Güvenli Klasör, Samsung Pass ve resmi yazılım bütünlüğü korunuyor.',
     });
+  } else if (identity.isSamsungDevice !== false) {
+    score -= 8;
+    findings.push({
+      id: 'knox-unreadable',
+      severity: 'warning',
+      title: 'Knox Güvenlik Sayacı Okunamadı — Manuel Teyit Önerilir',
+      description:
+        'Cihazın Knox garanti bayrağı (warranty_bit) sistemden okunamadı. Bazı gizlenmiş root yazılımları bu alanı silebilir; emin olmak için cihazda Güvenli Klasör veya Samsung Pass açılıyor mu kontrol edin.',
+    });
   }
 
-  // 4. Bootloader & Root / Unofficial ROM checks
+  const kgUpper = (security.knoxGuardState || '').trim().toUpperCase();
+  const isKgRisky =
+    kgUpper === 'LOCKED' ||
+    kgUpper === 'PRENORMAL' ||
+    kgUpper === 'ACTIVE' ||
+    kgUpper === 'BLINKING';
+  if (security.mdmOwnerDetected || isKgRisky) {
+    score -= 45;
+    findings.push({
+      id: 'knox-guard-mdm-lock',
+      severity: 'critical',
+      title: security.mdmOwnerDetected
+        ? 'Uzaktan Kilitlenme Riski: Kurumsal Cihaz Yönetimi (MDM / Device Owner) Aktif!'
+        : `Uzaktan Kilitlenme Riski: Knox Guard Kilidi Tespit Edildi (${security.knoxGuardState})`,
+      description:
+        'Bu cihazda kurumsal yönetim (MDM) veya taksitli/operatör Knox Guard kilidi görünüyor. Faturası veya taksiti ödenmediğinde cihaz uzaktan kilitlenip tamamen kullanılamaz hale gelebilir. Kesinlikle resmi fatura ve kilit kaldırma teyidi olmadan satın almayın.',
+    });
+  }
+
+  // 4. Bootloader, VBMeta, SELinux & Root / Unofficial ROM checks
   if (security.bootloaderLocked === false) {
     score -= 25;
     findings.push({
@@ -146,6 +259,15 @@ export function evaluateDeviceRisks(params: {
       title: 'Önyükleyici (Bootloader) Kilidi Açık',
       description:
         'Telefonun fabrika güvenlik kilidi (Bootloader) açık bırakılmış. Bu durum cihazın yazılımının değiştirilebildiğini, resmi OTA güncellemelerini alamayabileceğini ve bankacılık uygulamalarında güvenlik uyarısı verebileceğini gösterir.',
+    });
+  } else if (security.vbmetaUnlocked === true) {
+    score -= 20;
+    findings.push({
+      id: 'vbmeta-unlocked',
+      severity: 'critical',
+      title: 'Önyükleme Bütünlük Koruması (VBMeta) Devre Dışı',
+      description:
+        'Sistem açılış imza doğrulaması (vbmeta) kilitli değil. Cihazda yamalı yazılım veya yetkisiz sistem değişikliği bulunabilir.',
     });
   }
 
@@ -158,12 +280,25 @@ export function evaluateDeviceRisks(params: {
         ? 'Cihazda Root (Yetkisiz Yönetici Erişimi) Tespit Edildi'
         : 'Resmi Olmayan Test/Özel Yazılım Tespit Edildi',
       description:
-        'Sistem dosyalarında yönetici (su/root) erişimi veya imzasız yazılım izi bulundu. İkinci el kullanımda kişisel veri güvenliği ve şebeke sıfırlama risklerine karşı dikkatli olunmalıdır (sıfırlama sonrası şebeke gidebilir).',
+        'Sistem dosyalarında yönetici (su/root/Magisk) erişimi veya imzasız yazılım izi bulundu. İkinci el kullanımda kişisel veri güvenliği ve şebeke sıfırlama risklerine karşı dikkatli olunmalıdır (sıfırlama sonrası şebeke gidebilir).',
     });
   }
 
-  // 5. Fake battery flag from Samsung kernel driver
+  if (security.selinuxEnforcing === false) {
+    score -= 22;
+    findings.push({
+      id: 'selinux-permissive',
+      severity: 'critical',
+      title: 'SELinux Güvenlik Koruması Devre Dışı (Permissive)',
+      description:
+        'Android çekirdek güvenliği (SELinux) koruma modunda değil. Bu durum cihaza özel çekirdek, gizli root veya IMEI müdahalesi yapıldığını gösterir.',
+    });
+  }
+
+  // 5. Fake battery flag & Android hardware health codes
+  let batteryHasProblem = false;
   if (battery.fakeBatteryFlag === true) {
+    batteryHasProblem = true;
     score -= 25;
     findings.push({
       id: 'fake-battery-driver-flag',
@@ -171,6 +306,31 @@ export function evaluateDeviceRisks(params: {
       title: 'Sistem Sürücüsü Orijinal Olmayan Batarya Uyarısı Bildiriyor',
       description:
         'Samsung güç yönetimi sürücüsünde (USE_FAKE_BATTERY) yan sanayi / kimliği doğrulanamayan batarya bayrağı aktif görünüyor.',
+    });
+  }
+
+  if (battery.androidHealthCode === 4) {
+    batteryHasProblem = true;
+    score -= 25;
+    findings.push({
+      id: 'battery-dead-health-code',
+      severity: 'critical',
+      title: 'Sistem Bataryayı "Arızalı / Ölü" Olarak Bildiriyor',
+      description:
+        'Android güç servisi bataryada donanımsal arıza (Dead) raporluyor. Batarya değişimi gerektirecektir.',
+    });
+  } else if (battery.androidHealthCode === 3 || battery.androidHealthCode === 5) {
+    batteryHasProblem = true;
+    score -= 15;
+    findings.push({
+      id: 'battery-voltage-heat-code',
+      severity: 'warning',
+      title:
+        battery.androidHealthCode === 5
+          ? 'Batarya Aşırı Voltaj Uyarısı Bildiriyor'
+          : 'Batarya Aşırı Isınma Uyarısı Bildiriyor',
+      description:
+        'Android pil servisi bataryada anormal voltaj veya ısı uyarısı kaydetmiş. Şarj entegresi ve batarya sağlığı teknik olarak kontrol edilmelidir.',
     });
   }
 
@@ -183,8 +343,10 @@ export function evaluateDeviceRisks(params: {
       (referenceDate.getMonth() + 1 - mMonth);
   }
 
+  let batteryLikelyReplaced = false;
   if (ageMonths !== null && ageMonths >= 18 && battery.cycleCount !== null) {
     if (battery.cycleCount < 75) {
+      batteryLikelyReplaced = true;
       score -= 6;
       findings.push({
         id: 'battery-replaced-low-cycle',
@@ -197,6 +359,7 @@ export function evaluateDeviceRisks(params: {
         } görünüyor. Cihazın bataryası yakın zamanda yenilenmiş olabilir; değişimin yetkili serviste orijinal batarya ile yapılıp yapılmadığını satıcıya sorun.`,
       });
     } else if (ageMonths >= 30 && battery.cycleCount < 160 && (battery.healthPercent ?? 0) >= 98) {
+      batteryLikelyReplaced = true;
       findings.push({
         id: 'battery-likely-replaced',
         severity: 'info',
@@ -206,8 +369,9 @@ export function evaluateDeviceRisks(params: {
     }
   }
 
-  // 7. Battery wear & high cycle warnings
+  // 7. Battery wear & high cycle warnings (never contradict fake/dead/replaced battery!)
   if (battery.healthPercent !== null && battery.healthPercent < 80) {
+    batteryHasProblem = true;
     score -= 15;
     findings.push({
       id: 'battery-worn-health',
@@ -217,6 +381,7 @@ export function evaluateDeviceRisks(params: {
         'Batarya kapasitesi fabrika değerinin %80 altına inmiş. Günlük kullanımda ekran süresi hissedilir biçimde kısalacaktır; pazarlıkta batarya değişim maliyetini göz önünde bulundurun.',
     });
   } else if (battery.cycleCount !== null && battery.cycleCount >= 800) {
+    batteryHasProblem = true;
     score -= 12;
     findings.push({
       id: 'battery-high-cycles',
@@ -228,6 +393,8 @@ export function evaluateDeviceRisks(params: {
           : 'Telefon bugüne kadar 800 döngünün üzerinde şarj edilmiş. Lityum-iyon bataryalar bu seviyeden sonra daha hızlı kapasite kaybedebilir.',
     });
   } else if (
+    !batteryHasProblem &&
+    !batteryLikelyReplaced &&
     battery.healthPercent !== null &&
     battery.healthPercent >= 90 &&
     (battery.cycleCount === null || battery.cycleCount < 500)
@@ -243,15 +410,53 @@ export function evaluateDeviceRisks(params: {
     });
   }
 
-  // 8. Battery temperature check
-  if (battery.temperatureCelsius >= 41) {
-    score -= 10;
+  // 8. Battery temperature check (both hot >= 41°C AND broken/cold NTC thermistor <= 5°C!)
+  if (battery.temperatureCelsius !== null) {
+    if (battery.temperatureCelsius >= 41) {
+      score -= 10;
+      findings.push({
+        id: 'battery-hot',
+        severity: 'warning',
+        title: `Cihaz Normalden Sıcak (${battery.temperatureCelsius.toFixed(1)} °C)`,
+        description:
+          'Batarya sıcaklığı şu an 41 °C üzerinde. Hızlı şarjdan yeni çıkarılmadıysa arka planda aşırı güç tüketimi veya anakart/pil ısınma sorunu olup olmadığını kontrol edin.',
+      });
+    } else if (battery.temperatureCelsius <= 5) {
+      const isBrokenSensor = battery.temperatureCelsius <= 0;
+      score -= isBrokenSensor ? 22 : 10;
+      findings.push({
+        id: 'battery-thermistor-cold',
+        severity: isBrokenSensor ? 'critical' : 'warning',
+        title: `Batarya Sıcaklık Sensörü Anormal (${battery.temperatureCelsius.toFixed(1)} °C) — Kablo / Pil Sensör Arızası`,
+        description:
+          'Samsung cihazlarda 0 °C ve eksi sıcaklık okuması genellikle arka kapak veya pil değişimi sırasında kablosuz şarj / NFC ısı sensörü filminin takılmadığını, koptuğunu veya yan sanayi pilde ısı sensörü olmadığını gösterir. Cihaz şarj almayı durdurabilir.',
+      });
+    }
+  }
+
+  // 9. Storage read failure warning
+  if (storage.readFailed) {
     findings.push({
-      id: 'battery-hot',
-      severity: 'warning',
-      title: `Cihaz Normalden Sıcak (${battery.temperatureCelsius.toFixed(1)} °C)`,
+      id: 'storage-read-failed',
+      severity: 'info',
+      title: 'Depolama Kapasitesi Otomatik Okunamadı',
       description:
-        'Batarya sıcaklığı şu an 41 °C üzerinde. Hızlı şarjdan yeni çıkarılmadıysa arka planda aşırı güç tüketimi veya anakart/pil ısınma sorunu olup olmadığını kontrol edin.',
+        'Cihazın /data depolama bölümü okunamadı; toplam GB kapasitesini Ayarlar > Cihaz Bakımı > Depolama ekranından teyit edin.',
+    });
+  }
+
+  // 10. Physical Checklist & APK Failed Hardware Tests MUST directly affect score & verdict!
+  const failedPhysicalChecks = physicalChecks.filter((item) => item.status === 'fail');
+  for (const item of failedPhysicalChecks) {
+    const isCriticalDefect = CRITICAL_PHYSICAL_IDS.has(item.id);
+    score -= isCriticalDefect ? 20 : 12;
+    findings.push({
+      id: `physical-fail-${item.id}`,
+      severity: isCriticalDefect ? 'critical' : 'warning',
+      title: `Fiziksel Donanım Kusuru: ${item.category} (${item.label})`,
+      description: isCriticalDefect
+        ? `Bu donanım testi "KUSURLU" olarak işaretlendi. Ekran, dokunmatik, ses, mikrofon veya kamera kusurları ikinci el cihaz değerini doğrudan düşürür ve onarım maliyeti gerektirir.`
+        : `Bu fiziksel kontrol "KUSURLU" olarak işaretlendi. Satın alma öncesi sensör, fiziksel tuş veya kasa/çerçeve durumunu dikkate alın.`,
     });
   }
 
@@ -259,6 +464,7 @@ export function evaluateDeviceRisks(params: {
 
   const hasCritical = findings.some((f) => f.severity === 'critical');
   const hasWarning = findings.some((f) => f.severity === 'warning');
+  const hasPhysicalFails = failedPhysicalChecks.length > 0;
 
   let verdict: OverallVerdict = 'clean';
   let verdictTitle = 'Temiz Cihaz';
@@ -267,9 +473,12 @@ export function evaluateDeviceRisks(params: {
 
   if (hasCritical) {
     verdict = 'risky';
-    verdictTitle = 'Yüksek Risk / Müdahale Var';
-    verdictSubtitle =
-      'Cihazda yazılımsal güvenlik müdahalesi, yan sanayi ekran/modül uyuşmazlığı veya kritik menşei sorunu tespit edildi.';
+    verdictTitle = hasPhysicalFails
+      ? 'Yüksek Risk / Donanım Kusuru Var'
+      : 'Yüksek Risk / Müdahale Var';
+    verdictSubtitle = hasPhysicalFails
+      ? 'Fiziksel donanım testlerinde kritik kusur ve/veya yazılımsal güvenlik-ekran uyuşmazlığı tespit edildi.'
+      : 'Cihazda yazılımsal güvenlik müdahalesi, yan sanayi ekran/modül uyuşmazlığı veya kritik menşei sorunu tespit edildi.';
   } else if (hasWarning) {
     verdict = 'attention';
     verdictTitle = 'Dikkat Gerektiriyor';
@@ -294,6 +503,33 @@ export function evaluateDeviceRisks(params: {
   };
 }
 
+export function recomputeReportWithPhysicalChecks(
+  baseReport: DeviceInspectionReport,
+  physicalChecks: PhysicalCheckItem[],
+  apkTelemetry?: CompanionApkTelemetry | null
+): DeviceInspectionReport {
+  const evaluation = evaluateDeviceRisks({
+    identity: baseReport.identity,
+    software: baseReport.software,
+    security: baseReport.security,
+    battery: baseReport.battery,
+    storage: baseReport.storage,
+    displayHardware: baseReport.displayHardware,
+    physicalChecks,
+    apkTelemetry: apkTelemetry ?? null,
+    referenceDate: new Date(baseReport.inspectedAtIso),
+  });
+
+  return {
+    ...baseReport,
+    verdict: evaluation.verdict,
+    verdictTitle: evaluation.verdictTitle,
+    verdictSubtitle: evaluation.verdictSubtitle,
+    score: evaluation.score,
+    findings: evaluation.findings,
+  };
+}
+
 export function buildInspectionReport(params: {
   id: string;
   isDemo: boolean;
@@ -304,6 +540,8 @@ export function buildInspectionReport(params: {
   battery: DeviceBattery;
   storage: DeviceStorage;
   displayHardware: DeviceDisplayHardware;
+  physicalChecks?: PhysicalCheckItem[];
+  apkTelemetry?: CompanionApkTelemetry | null;
   inspectedAt?: Date;
 }): DeviceInspectionReport {
   const now = params.inspectedAt ?? new Date();
@@ -314,6 +552,8 @@ export function buildInspectionReport(params: {
     battery: params.battery,
     storage: params.storage,
     displayHardware: params.displayHardware,
+    physicalChecks: params.physicalChecks,
+    apkTelemetry: params.apkTelemetry,
     referenceDate: now,
   });
 

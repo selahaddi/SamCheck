@@ -35,9 +35,15 @@ function createMainWindow() {
   });
 }
 
-ipcMain.handle('samcheck:poll-device', async (_event, forceRefresh = false) => {
-  return pollConnectedSamsungDevice(Boolean(forceRefresh));
-});
+ipcMain.handle(
+  'samcheck:poll-device',
+  async (_event, forceRefresh = false, preferredSerial?: string) => {
+    return pollConnectedSamsungDevice(
+      Boolean(forceRefresh),
+      typeof preferredSerial === 'string' && preferredSerial.trim() ? preferredSerial.trim() : undefined
+    );
+  }
+);
 
 ipcMain.handle('samcheck:run-forced-test', async (_event, action: ForcedTestActionType) => {
   return runForcedHardwareTest(action);
