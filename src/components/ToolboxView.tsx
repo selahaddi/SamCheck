@@ -149,10 +149,10 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
               <ExternalLink size={20} />
             </div>
             <div>
-              <h2>Yerleşik Resmi e-Devlet BTK IMEI Sorgulama Merkezi</h2>
+              <h2>e-Devlet IMEI sorgusu</h2>
               <p className="card-subtitle">
-                IMEI numarasını panoya kopyalayıp doğrudan uygulama içinde resmi turkiye.gov.tr
-                ekranını açar; doğrulama sonucunu güven puanına ve resmi PDF raporuna işler.
+                IMEI otomatik doldurulur; doğrulama kodunu girip Sorgula'ya basmanız yeterli. Sonuç
+                okunur ve aşağıda seçilir — yanlışsa elle değiştirebilirsiniz.
               </p>
             </div>
           </div>
@@ -243,7 +243,7 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
 
         <div className="btk-selector-block">
           <span className="btk-selector-label">
-            e-Devlet Sorgu Sonucunu Seçin (Anında Güven Puanı ve PDF Raporuna İşlenir):
+            Sorgu sonucu (rapora ve puana işlenir):
           </span>
           <div className="btk-pills-row">
             {btkOptions.map((opt) => (

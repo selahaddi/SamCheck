@@ -26,7 +26,7 @@ import {
 } from './shared/types';
 import { createDemoReport, DEMO_SCENARIOS } from './shared/demoDevices';
 import { DEFAULT_PHYSICAL_CHECKS } from './shared/physicalChecklistData';
-import { resolveApkVerdictForItem } from './shared/apkVerdicts';
+import { resolveApkVerdictDetail } from './shared/apkVerdicts';
 import { recomputeReportWithPhysicalChecks } from './shared/riskEngine';
 import {
   openIntegratedEdevletWindow,
@@ -216,14 +216,15 @@ export const App: React.FC = () => {
           if (tele) {
             setPhysicalChecks((prev) =>
               prev.map((item) => {
-                const apkVerdict = resolveApkVerdictForItem(item.id, tele);
+                const detail = resolveApkVerdictDetail(item.id, tele);
+                const apkVerdict = detail.verdict;
                 const prevApkVerdict = lastAppliedApkVerdictsRef.current[item.id] ?? null;
 
                 if (apkVerdict !== prevApkVerdict) {
                   lastAppliedApkVerdictsRef.current[item.id] = apkVerdict;
                   if (apkVerdict !== null) {
                     manualOverrideIdsRef.current.delete(item.id);
-                    return { ...item, status: apkVerdict ? 'pass' : 'fail' };
+                    return { ...item, status: apkVerdict ? 'pass' : 'fail', autoVerified: detail.automatic };
                   }
                 }
 
@@ -233,7 +234,7 @@ export const App: React.FC = () => {
                   item.status === 'unchecked'
                 ) {
                   lastAppliedApkVerdictsRef.current[item.id] = apkVerdict;
-                  return { ...item, status: apkVerdict ? 'pass' : 'fail' };
+                  return { ...item, status: apkVerdict ? 'pass' : 'fail', autoVerified: detail.automatic };
                 }
                 return item;
               })
@@ -310,7 +311,7 @@ export const App: React.FC = () => {
   const handleUpdateCheckStatus = (id: string, status: ChecklistStatus) => {
     manualOverrideIdsRef.current.add(id);
     setPhysicalChecks((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, status } : item))
+      prev.map((item) => (item.id === id ? { ...item, status, autoVerified: false } : item))
     );
   };
 
@@ -488,10 +489,24 @@ export const App: React.FC = () => {
     badgeTone?: 'green' | 'red' | 'blue';
     requiresDevice?: boolean;
   }> = [
-    { id: 'overview', label: 'Genel Bakış', icon: LayoutDashboard },
+    { id: 'overview', label: 'Özet', icon: LayoutDashboard },
+    {
+      id: 'tests',
+      label: 'Testler',
+      icon: ClipboardCheck,
+      requiresDevice: true,
+      badge: `${doneChecksCount}/${activePhysicalChecks.length}`,
+      badgeTone: doneChecksCount === activePhysicalChecks.length ? 'green' : 'blue',
+    },
+    {
+      id: 'toolbox',
+      label: 'e-Devlet ve Araçlar',
+      icon: Wrench,
+      requiresDevice: true,
+    },
     {
       id: 'verification',
-      label: 'Doğrulama Raporu',
+      label: 'Detaylı Rapor',
       icon: FileCheck2,
       requiresDevice: true,
       badge: activeReport ? `${activeReport.score}` : undefined,
@@ -499,7 +514,7 @@ export const App: React.FC = () => {
     },
     {
       id: 'battery',
-      label: 'Batarya & Şarj',
+      label: 'Pil',
       icon: BatteryCharging,
       requiresDevice: true,
       badge:
@@ -509,22 +524,8 @@ export const App: React.FC = () => {
       badgeTone: 'blue',
     },
     {
-      id: 'tests',
-      label: 'Donanım Testleri',
-      icon: ClipboardCheck,
-      requiresDevice: true,
-      badge: `${doneChecksCount}/${activePhysicalChecks.length}`,
-      badgeTone: doneChecksCount === activePhysicalChecks.length ? 'green' : 'blue',
-    },
-    {
-      id: 'toolbox',
-      label: 'Araç Kutusu & e-Devlet',
-      icon: Wrench,
-      requiresDevice: true,
-    },
-    {
       id: 'history',
-      label: 'Ekspertiz Geçmişi',
+      label: 'Geçmiş',
       icon: History,
       badge: historyEntries.length > 0 ? `${historyEntries.length}` : undefined,
       badgeTone: 'blue',
@@ -601,7 +602,7 @@ export const App: React.FC = () => {
               <span className="brand-name">
                 SamCheck <em className="pro-badge">PRO</em>
               </span>
-              <span className="brand-tagline">Samsung Ekspertiz v3.2</span>
+              <span className="brand-tagline">Samsung Ekspertiz v3.3</span>
             </div>
           </div>
 

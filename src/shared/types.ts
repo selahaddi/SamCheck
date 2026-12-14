@@ -255,6 +255,8 @@ export interface PhysicalCheckItem {
   forcedActionLabel?: string;
   secondaryAction?: ForcedTestActionType;
   secondaryActionLabel?: string;
+  /** Decided by the phone's own measurements (not by a Sağlam/Kusurlu tap) */
+  autoVerified?: boolean;
 }
 
 export interface CompanionApkTelemetry {

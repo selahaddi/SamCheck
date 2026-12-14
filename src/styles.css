@@ -2620,3 +2620,385 @@ dialog::backdrop {
     justify-content: space-between;
   }
 }
+
+/* ===================================================================
+   Simplified Tests page (v3.3): 1 automatic → 2 manual → 3 finish
+   =================================================================== */
+.tests-page {
+  gap: 18px;
+}
+.t-card {
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.t-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.t-step {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+.t-head-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.t-head-text h2 {
+  margin: 2px 0 4px;
+  font-size: 1.08rem;
+}
+.t-head-text p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+  max-width: 70ch;
+}
+.t-head-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.t-muted {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+.t-live {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+}
+.t-live-text {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 0.92rem;
+  color: var(--text-primary);
+}
+.t-live-text svg {
+  color: var(--amber);
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.t-measure-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 6px 18px;
+}
+.t-measure {
+  display: grid;
+  grid-template-columns: 20px minmax(120px, auto) 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.86rem;
+}
+.t-measure-label {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.t-measure-detail {
+  color: var(--text-secondary);
+  text-align: right;
+}
+.t-measure-icon {
+  display: inline-flex;
+}
+.ms-pass .t-measure-icon {
+  color: var(--green);
+}
+.ms-fail .t-measure-icon,
+.ms-fail .t-measure-detail {
+  color: var(--red);
+}
+.ms-missed .t-measure-icon,
+.ms-missed .t-measure-detail {
+  color: var(--amber);
+}
+.ms-na .t-measure-icon,
+.ms-pending .t-measure-icon {
+  color: var(--text-muted);
+}
+
+.t-auto-items {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
+}
+.t-auto-items svg {
+  color: var(--green);
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+.t-auto-items strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.t-tech summary,
+.t-howto summary {
+  cursor: pointer;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent);
+  font-size: 0.82rem;
+  user-select: none;
+}
+.t-tech summary::-webkit-details-marker,
+.t-howto summary::-webkit-details-marker {
+  display: none;
+}
+.t-tech[open] summary svg,
+.t-howto[open] summary svg {
+  transform: rotate(180deg);
+}
+.t-tech-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 18px;
+  margin: 10px 0 0;
+  font-size: 0.84rem;
+}
+.t-tech-grid dt {
+  color: var(--text-muted);
+}
+.t-tech-grid dd {
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.t-manual-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.t-manual {
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--bg-surface-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.t-manual.is-pass {
+  border-color: var(--green-border);
+}
+.t-manual.is-fail {
+  border-color: var(--red-border);
+  background: var(--red-soft);
+}
+.t-manual-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.t-manual-num {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--bg-surface-hover);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.t-manual-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.t-manual-text strong {
+  font-size: 0.95rem;
+}
+.t-manual-text > span {
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+.t-manual-warn {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  color: var(--amber) !important;
+  font-size: 0.82rem !important;
+}
+.t-manual-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.t-howto {
+  padding-left: 34px;
+}
+.t-howto p {
+  margin: 6px 0;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+}
+.t-note {
+  width: 100%;
+  resize: vertical;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.9rem;
+}
+.t-finish-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+@media (max-width: 900px) {
+  .t-head,
+  .t-manual-main {
+    flex-wrap: wrap;
+  }
+  .t-head-actions {
+    flex-direction: row;
+  }
+}
+
+/* ---------------- Özet: inspection steps + findings ---------------- */
+.inspection-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.insp-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex-wrap: wrap;
+}
+.insp-num {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: var(--bg-surface-hover);
+  color: var(--text-secondary);
+}
+.insp-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.insp-text strong {
+  font-size: 0.92rem;
+}
+.insp-text span {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+.insp-done {
+  border-color: var(--green-border);
+}
+.insp-done .insp-num {
+  background: var(--green-soft);
+  color: var(--green);
+}
+.insp-active {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.insp-active .insp-num {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.insp-warn {
+  border-color: var(--red-border);
+}
+.insp-warn .insp-num {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.findings-empty {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+  color: var(--green);
+}
+.good-findings {
+  margin-top: 12px;
+}
+.good-findings > summary {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--green);
+  font-size: 0.9rem;
+  margin-bottom: 10px;
+  user-select: none;
+}
+.section-divider-title {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.section-divider-title h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.section-divider-title span {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+@media (max-width: 1100px) {
+  .inspection-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

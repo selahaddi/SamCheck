@@ -80,6 +80,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onUpdateBtkStatus,
   onNavigateTab,
   physicalChecks,
+  apkTelemetry,
 }) => {
   const [copiedSerial, setCopiedSerial] = useState(false);
   const [imei1Blurred, setImei1Blurred] = useState(false);
@@ -166,6 +167,48 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const isTempColdAbnormal =
     report.battery.temperatureCelsius !== null && report.battery.temperatureCelsius <= 5;
 
+  const SEVERITY_ORDER: Record<string, number> = { critical: 0, warning: 1, info: 2, good: 3 };
+  const problemFindings = report.findings
+    .filter((f) => f.severity !== 'good')
+    .sort((x, y) => SEVERITY_ORDER[x.severity] - SEVERITY_ORDER[y.severity]);
+  const goodFindings = report.findings.filter((f) => f.severity === 'good');
+
+  const renderFinding = (finding: DeviceInspectionReport['findings'][number]) => {
+    const Icon =
+      finding.severity === 'critical'
+        ? ShieldAlert
+        : finding.severity === 'warning'
+        ? AlertTriangle
+        : finding.severity === 'good'
+        ? CheckCircle2
+        : Info;
+    return (
+      <article key={finding.id} className={`finding-card finding-${finding.severity}`}>
+        <div className="finding-icon">
+          <Icon size={20} />
+        </div>
+        <div className="finding-content">
+          <h3>{finding.title}</h3>
+          <p>{finding.description}</p>
+        </div>
+        {finding.actionUrl && finding.actionLabel && (
+          <button
+            type="button"
+            className="btn btn-outline-accent finding-action-btn"
+            onClick={() =>
+              finding.actionUrl === EDEVLET_IMEI_URL
+                ? openIntegratedEdevletWindow(imei1)
+                : openExternalLink(finding.actionUrl!)
+            }
+          >
+            <span>{finding.actionLabel}</span>
+            <ExternalLink size={15} />
+          </button>
+        )}
+      </article>
+    );
+  };
+
   return (
     <div className="dashboard-container">
       {/* Saved History Notice Bar */}
@@ -244,15 +287,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <span>Ekspertiz Raporu / PDF</span>
             </button>
 
-            <button
-              type="button"
-              className="btn btn-outline-accent btn-sm"
-              onClick={() => onNavigateTab('verification')}
-            >
-              <ShieldCheck size={15} />
-              <span>3uTools Doğrulama Tablosu</span>
-            </button>
-
             {onSaveToHistory && !isHistoryView && (
               <button type="button" className="btn btn-secondary btn-sm" onClick={onSaveToHistory}>
                 {justSavedHistory ? <BookmarkCheck size={15} /> : <BookmarkPlus size={15} />}
@@ -275,60 +309,50 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       </section>
 
-      {/* Smart Risk Summary Section */}
+      {/* Inspection steps: where we are and what to do next */}
+      <InspectionSteps
+        report={report}
+        apkTelemetry={apkTelemetry ?? null}
+        physicalChecks={physicalChecks}
+        btkStatus={btkStatus}
+        isHistoryView={isHistoryView}
+        onNavigateTab={onNavigateTab}
+        onOpenReportModal={onOpenReportModal}
+      />
+
+      {/* Findings: problems first, the good ones folded away */}
       <section className="smart-risk-section">
         <div className="section-heading-row">
           <div className="section-heading-left">
             <Sparkles size={19} className="text-accent" />
-            <h2>Akıllı Risk Özeti ve Yorumlar</h2>
+            <h2>Bulgular</h2>
           </div>
-          <span className="section-caption">
-            Teknik verilerin herkesin anlayabileceği düz Türkçe değerlendirmesi
-          </span>
+          <span className="section-caption">Önemliden önemsize doğru, sade Türkçe</span>
         </div>
 
         <div className="findings-stack">
-          {report.findings.map((finding) => {
-            const Icon =
-              finding.severity === 'critical'
-                ? ShieldAlert
-                : finding.severity === 'warning'
-                ? AlertTriangle
-                : finding.severity === 'good'
-                ? CheckCircle2
-                : Info;
-
-            return (
-              <article
-                key={finding.id}
-                className={`finding-card finding-${finding.severity}`}
-              >
-                <div className="finding-icon">
-                  <Icon size={20} />
-                </div>
-                <div className="finding-content">
-                  <h3>{finding.title}</h3>
-                  <p>{finding.description}</p>
-                </div>
-                {finding.actionUrl && finding.actionLabel && (
-                  <button
-                    type="button"
-                    className="btn btn-outline-accent finding-action-btn"
-                    onClick={() =>
-                      finding.actionUrl === EDEVLET_IMEI_URL
-                        ? openIntegratedEdevletWindow(imei1)
-                        : openExternalLink(finding.actionUrl!)
-                    }
-                  >
-                    <span>{finding.actionLabel}</span>
-                    <ExternalLink size={15} />
-                  </button>
-                )}
-              </article>
-            );
-          })}
+          {problemFindings.length === 0 && (
+            <p className="findings-empty">
+              <CheckCircle2 size={16} /> Sorun bulunmadı.
+            </p>
+          )}
+          {problemFindings.map(renderFinding)}
         </div>
+
+        {goodFindings.length > 0 && (
+          <details className="good-findings">
+            <summary>
+              <CheckCircle2 size={15} /> Sorunsuz bulunan kontroller ({goodFindings.length})
+            </summary>
+            <div className="findings-stack">{goodFindings.map(renderFinding)}</div>
+          </details>
+        )}
       </section>
+
+      <div className="section-divider-title">
+        <h2>Cihaz bilgileri</h2>
+        <span>Kimlik, güvenlik, ekran, pil ve depolama ayrıntıları</span>
+      </div>
 
       {/* Full-Width Featured Card: Ekran ve Donanım Orijinalliği */}
       <section className={`card screen-orig-card ${isScreenSuspicious ? 'card-alert-red' : ''}`}>
@@ -902,58 +926,98 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </section>
       </div>
 
-      {/* Quick Shortcuts Strip to Dedicated 3uTools Pro Tabs */}
-      <section className="pro-shortcuts-grid">
-        <button
-          type="button"
-          className="pro-shortcut-card"
-          onClick={() => onNavigateTab('tests')}
-        >
-          <div>
-            <strong>8 Adımlı APK Donanım Testleri</strong>
-            <span>
-              {physicalChecks.filter((c) => c.status !== 'unchecked').length}/{physicalChecks.length}{' '}
-              Tamamlandı • Ekran, 10 Parmak, Sensör, Hoparlör, Mikrofon, Vakum
-            </span>
-          </div>
-          <span className="demo-try-link">Testlere Git &rarr;</span>
-        </button>
-
-        <button
-          type="button"
-          className="pro-shortcut-card"
-          onClick={() => onNavigateTab('battery')}
-        >
-          <div>
-            <strong>Detaylı Batarya &amp; Voltaj Analizi</strong>
-            <span>
-              {report.battery.voltageMv
-                ? `${(report.battery.voltageMv / 1000).toFixed(2)} V`
-                : 'Canlı Voltaj'}{' '}
-              •{' '}
-              {report.battery.designCapacityMah
-                ? `${report.battery.designCapacityMah} mAh`
-                : 'Kapasite'}{' '}
-              • Döngü &amp; Isı Grafiği
-            </span>
-          </div>
-          <span className="demo-try-link">İncele &rarr;</span>
-        </button>
-
-        <button
-          type="button"
-          className="pro-shortcut-card"
-          onClick={() => onNavigateTab('toolbox')}
-        >
-          <div>
-            <strong>Araç Kutusu &amp; e-Devlet Merkezi</strong>
-            <span>
-              Uygulama içi e-Devlet, Ekran Görüntüsü, Gizli Root Tarama, Servis Kodları
-            </span>
-          </div>
-          <span className="demo-try-link">Aç &rarr;</span>
-        </button>
-      </section>
     </div>
+  );
+};
+
+interface InspectionStepsProps {
+  report: DeviceInspectionReport;
+  apkTelemetry: CompanionApkTelemetry | null;
+  physicalChecks: PhysicalCheckItem[];
+  btkStatus: BtkVerificationStatus;
+  isHistoryView: boolean;
+  onNavigateTab: (tab: SidebarTabId) => void;
+  onOpenReportModal: () => void;
+}
+
+/** Four-step progress strip: each step says its state and offers the one action that moves it on. */
+const InspectionSteps: React.FC<InspectionStepsProps> = ({
+  report,
+  apkTelemetry,
+  physicalChecks,
+  btkStatus,
+  isHistoryView,
+  onNavigateTab,
+  onOpenReportModal,
+}) => {
+  const left = physicalChecks.filter((c) => c.status === 'unchecked').length;
+  const failed = physicalChecks.filter((c) => c.status === 'fail').length;
+  const autoDone = apkTelemetry?.autoStressCompleted === true;
+  const autoRunning = apkTelemetry?.autoStressRunning === true;
+  const btkBad = btkStatus === 'unregistered' || btkStatus === 'cloned_or_blacklisted';
+
+  const steps: Array<{
+    key: string;
+    title: string;
+    state: 'done' | 'todo' | 'warn' | 'active';
+    status: string;
+    action?: { label: string; onClick: () => void };
+  }> = [
+    {
+      key: 'auto',
+      title: 'Otomatik test',
+      state: report.isDemo ? 'todo' : autoDone ? 'done' : autoRunning ? 'active' : 'todo',
+      status: report.isDemo
+        ? 'Örnek modda yok'
+        : autoDone
+        ? 'Tamamlandı'
+        : autoRunning
+        ? `Çalışıyor %${apkTelemetry?.autoStressProgress || 0}`
+        : 'Başlatılmadı',
+      action: !autoDone && !isHistoryView ? { label: 'Testlere git', onClick: () => onNavigateTab('tests') } : undefined,
+    },
+    {
+      key: 'manual',
+      title: 'Elle kontrol',
+      state: failed > 0 ? 'warn' : left === 0 ? 'done' : 'todo',
+      status: left === 0 ? (failed > 0 ? `${failed} kusurlu` : 'Tamamlandı') : `${left} madde kaldı`,
+      action: left > 0 && !isHistoryView ? { label: 'Testlere git', onClick: () => onNavigateTab('tests') } : undefined,
+    },
+    {
+      key: 'btk',
+      title: 'e-Devlet IMEI',
+      state: btkStatus === 'unchecked' ? 'todo' : btkBad ? 'warn' : 'done',
+      status: BTK_STATUS_LABELS[btkStatus],
+      action:
+        btkStatus === 'unchecked' && !isHistoryView
+          ? { label: 'Sorgula', onClick: () => onNavigateTab('toolbox') }
+          : undefined,
+    },
+    {
+      key: 'report',
+      title: 'Rapor',
+      state: left === 0 && btkStatus !== 'unchecked' ? 'active' : 'todo',
+      status: 'PDF kaydedin',
+      action: { label: 'Rapor / PDF', onClick: onOpenReportModal },
+    },
+  ];
+
+  return (
+    <section className="inspection-steps" aria-label="Ekspertiz adımları">
+      {steps.map((st, i) => (
+        <div key={st.key} className={`insp-step insp-${st.state}`}>
+          <span className="insp-num">{st.state === 'done' ? <Check size={14} /> : i + 1}</span>
+          <div className="insp-text">
+            <strong>{st.title}</strong>
+            <span>{st.status}</span>
+          </div>
+          {st.action && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={st.action.onClick}>
+              {st.action.label}
+            </button>
+          )}
+        </div>
+      ))}
+    </section>
   );
 };
