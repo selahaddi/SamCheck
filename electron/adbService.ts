@@ -41,7 +41,7 @@ const execFileAsync = promisify(execFile);
 
 export const COMPANION_PACKAGE = 'com.samcheck.companion';
 export const COMPANION_ACTIVITY = 'com.samcheck.companion/.MainActivity';
-export const COMPANION_REQUIRED_VERSION = 3;
+export const COMPANION_REQUIRED_VERSION = 4;
 const TELEMETRY_DEVICE_PATH =
   '/sdcard/Android/data/com.samcheck.companion/files/samcheck_telemetry.json';
 
@@ -1155,7 +1155,7 @@ export async function runForcedHardwareTest(
         ok: true,
         companionInstalled: true,
         message:
-          'SamCheck Test APK (v2.1) telefona kuruldu ve açıldı! Telefondaki 8 testin sonuçları anında buraya yansır.',
+          'SamCheck Test APK (v3.0) telefona kuruldu ve açıldı! Derin donanım analizi ve otomatik stres testleri anında buraya yansır.',
       };
     }
 
@@ -1276,6 +1276,16 @@ export async function runForcedHardwareTest(
         companionInstalled: true,
         message:
           '8. Test: Kasa & Barometre kartı açıldı — barometreli modelse ekran ve arka kapağı iki parmakla hafifçe sıkın!',
+      };
+    }
+
+    if (action === 'apk_auto_stress_test') {
+      await launchApkWithTab(serial, 'stress');
+      return {
+        ok: true,
+        companionInstalled: true,
+        message:
+          'Otomatik Tam Tarama & Sınır Zorlama Stres Testi (20 sn) telefonda başlatıldı! Kamera, titreşim, hoparlör↔mikrofon, RAM, UFS ve tam yük CPU+voltaj sonuçları canlı olarak akıyor.',
       };
     }
 

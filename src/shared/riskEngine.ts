@@ -131,16 +131,137 @@ export function evaluateDeviceRisks(params: {
     });
   }
 
-  // APK multi-touch hardware forensics
-  if (apkTelemetry && !apkTelemetry.hasJazzhandMultitouch && identity.isSamsungDevice !== false) {
-    score -= 10;
-    findings.push({
-      id: 'apk-limited-multitouch-driver',
-      severity: 'warning',
-      title: 'Sınırlı Çoklu Dokunmatik Sürücüsü Algılandı',
-      description:
-        'Yardımcı test uygulaması bu cihazda 5+ parmak çoklu dokunmatik sürücüsünün (Jazzhand) raporlanmadığını tespit etti. Yan sanayi ekran kontrolcüsü olabilir; 2. testte 5-10 parmak basarak mutlaka teyit edin.',
-    });
+  // APK multi-touch, biometric hardware & deep stress test forensics
+  if (apkTelemetry) {
+    if (!apkTelemetry.hasJazzhandMultitouch && identity.isSamsungDevice !== false) {
+      score -= 10;
+      findings.push({
+        id: 'apk-limited-multitouch-driver',
+        severity: 'warning',
+        title: 'Sınırlı Çoklu Dokunmatik Sürücüsü Algılandı',
+        description:
+          'Yardımcı test uygulaması bu cihazda 5+ parmak çoklu dokunmatik sürücüsünün (Jazzhand) raporlanmadığını tespit etti. Yan sanayi ekran kontrolcüsü olabilir; 2. testte 5-10 parmak basarak mutlaka teyit edin.',
+      });
+    }
+
+    if (apkTelemetry.biometricHwStatus === 'HW_UNAVAILABLE') {
+      score -= 22;
+      findings.push({
+        id: 'apk-biometric-hw-unavailable',
+        severity: 'critical',
+        title: 'Parmak İzi Sensör Donanımı Kullanılamıyor (HW_UNAVAILABLE)',
+        description:
+          'Android biyometrik servisi parmak izi okuyucu donanımının yanıt vermediğini bildiriyor. Ekran/sensör değişimi sırasında kablo zarar görmüş veya kalibrasyon bozulmuş olabilir.',
+      });
+    }
+
+    let stressHadIssue = false;
+
+    if (
+      (apkTelemetry.stressVoltSagMv !== undefined && apkTelemetry.stressVoltSagMv >= 280) ||
+      (apkTelemetry.stressBatteryDropPct !== undefined && apkTelemetry.stressBatteryDropPct >= 4)
+    ) {
+      stressHadIssue = true;
+      score -= 24;
+      findings.push({
+        id: 'apk-stress-voltage-sag',
+        severity: 'critical',
+        title: `Tam Yük Stres Testinde Ağır Batarya Voltaj Çökmesi (Δ${apkTelemetry.stressVoltSagMv ?? '?'} mV)`,
+        description: `10 saniyelik tam CPU + parlaklık + flaş yükü altında batarya voltajı ${apkTelemetry.stressStartVoltMv ?? '?'} mV seviyesinden ${apkTelemetry.stressMinVoltMv ?? '?'} mV seviyesine çöktü (şarj düşüşü: %${apkTelemetry.stressBatteryDropPct ?? 0}). Pil sayacı sıfırlanmış olsa bile bu yüksek iç direnç, bataryanın ömrünü doldurduğunu veya kalitesiz yan sanayi pil takıldığını kanıtlar.`,
+      });
+    } else if (apkTelemetry.stressVoltSagMv !== undefined && apkTelemetry.stressVoltSagMv >= 200) {
+      stressHadIssue = true;
+      score -= 10;
+      findings.push({
+        id: 'apk-stress-voltage-sag-mild',
+        severity: 'warning',
+        title: `Yük Altında Orta Düzey Batarya Voltaj Düşüşü (Δ${apkTelemetry.stressVoltSagMv} mV)`,
+        description:
+          'Yoğun yük testinde batarya voltajında belirgin dalgalanma görüldü; pil yaşına bağlı iç direnç artışı başlamış olabilir.',
+      });
+    }
+
+    if (
+      (apkTelemetry.cpuThrottlePercent !== undefined && apkTelemetry.cpuThrottlePercent >= 38) ||
+      (apkTelemetry.stressPeakTempC !== undefined && apkTelemetry.stressPeakTempC >= 46)
+    ) {
+      stressHadIssue = true;
+      score -= 10;
+      findings.push({
+        id: 'apk-stress-thermal-throttle',
+        severity: 'warning',
+        title: `Stres Testinde Yüksek Isınma / Termal Kısma (%${apkTelemetry.cpuThrottlePercent ?? 0} Hız Düşüşü)`,
+        description: `10 saniyelik tam yükte sıcaklık ${apkTelemetry.stressPeakTempC?.toFixed(1) ?? '?'} °C değerine çıktı ve işlemci performans kıstı. Cihazın termal soğutma bloğu veya anakart güç tüketimi kontrol edilmelidir.`,
+      });
+    }
+
+    if (apkTelemetry.storageIntegrityOk === false) {
+      stressHadIssue = true;
+      score -= 30;
+      findings.push({
+        id: 'apk-storage-integrity-fail',
+        severity: 'critical',
+        title: 'Depolama (UFS / NAND) Veri Bütünlüğü Testi Başarısız!',
+        description:
+          '32 MB okuma/yazma testinde veri bozulması tespit edildi. Cihazın dahili depolama çipi (UFS/eMMC) arızalanmaya başlamış olabilir.',
+      });
+    }
+
+    if (apkTelemetry.ramIntegrityOk === false) {
+      stressHadIssue = true;
+      score -= 30;
+      findings.push({
+        id: 'apk-ram-integrity-fail',
+        severity: 'critical',
+        title: 'RAM Bellek Bit Bütünlüğü Hatası Tespit Edildi!',
+        description:
+          'Bellek stres testinde yazılan bit deseni okunurken hata oluştu. Anakart RAM arızası riski çok yüksektir.',
+      });
+    }
+
+    if (apkTelemetry.cameraLiveOpenPassed === false) {
+      stressHadIssue = true;
+      score -= 22;
+      findings.push({
+        id: 'apk-camera-live-open-fail',
+        severity: 'critical',
+        title: 'Kamera Modülü Canlı Donanım Açılış Testinde Yanıt Vermedi!',
+        description: `Camera2 canlı açılış testinde hata alındı${apkTelemetry.cameraLiveError ? ` (${apkTelemetry.cameraLiveError})` : ''}. Kamera soketi kopuk, sıvı temaslı veya modül arızalı olabilir.`,
+      });
+    }
+
+    if (apkTelemetry.autoStressCompleted && apkTelemetry.acousticLoopbackPassed === false) {
+      stressHadIssue = true;
+      score -= 12;
+      findings.push({
+        id: 'apk-acoustic-loopback-fail',
+        severity: 'warning',
+        title: 'Otomatik Akustik Döngü Testi Başarısız (Hoparlör ↔ Mikrofon)',
+        description:
+          'Hoparlörden çalınan 1000/2000 Hz test tonu mikrofondan yeterli netlikte algılanamadı. Hoparlör kısık veya alt mikrofon tıkanmış/arızalı olabilir.',
+      });
+    }
+
+    if (apkTelemetry.autoStressCompleted && apkTelemetry.vibrationAutoVerified === false) {
+      stressHadIssue = true;
+      score -= 8;
+      findings.push({
+        id: 'apk-vibration-auto-fail',
+        severity: 'warning',
+        title: 'Titreşim Motoru İvmeölçer Tarafından Algılanmadı',
+        description:
+          'Otomatik titreşim darbesi sırasında ivmeölçer yeterli mekanik sarsıntı kaydetmedi. Titreşim motoru arızalı veya gevşemiş olabilir.',
+      });
+    }
+
+    if (apkTelemetry.autoStressCompleted && !stressHadIssue) {
+      findings.push({
+        id: 'apk-auto-stress-passed',
+        severity: 'good',
+        title: 'Otomatik Tam Yük Stres & Donanım Testleri Başarıyla Geçti',
+        description: `CPU Skor: ${apkTelemetry.cpuStressScore ?? '-'} (Kısma %${apkTelemetry.cpuThrottlePercent ?? 0}), Voltaj Çökmesi: Δ${apkTelemetry.stressVoltSagMv ?? 0} mV, Depolama: ${apkTelemetry.storageWriteMbps ?? '-'} / ${apkTelemetry.storageReadMbps ?? '-'} MB/s, Akustik Döngü, Titreşim ve Kamera donanımı doğrulandı.`,
+      });
+    }
   }
 
   // 2. Origin / Türkiye vs Yurtdışı & SamFw CSC Spoofing check

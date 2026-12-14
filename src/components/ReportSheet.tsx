@@ -375,6 +375,39 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
                     {apkTelemetry.hasHardwareOis ? 'Var' : 'Yok'}
                   </dd>
                 </div>
+                {(apkTelemetry.socModel || apkTelemetry.totalRamMb) && (
+                  <div>
+                    <dt>SoC / GPU / RAM / NFC</dt>
+                    <dd>
+                      {apkTelemetry.socModel || '-'} • {apkTelemetry.gpuRenderer || '-'} •{' '}
+                      {apkTelemetry.totalRamMb
+                        ? `${(apkTelemetry.totalRamMb / 1024).toFixed(1)} GB`
+                        : '-'}{' '}
+                      • NFC: {apkTelemetry.hasNfc ? 'Var' : 'Yok'}
+                    </dd>
+                  </div>
+                )}
+                {apkTelemetry.autoStressCompleted && (
+                  <div>
+                    <dt>Otomatik Stres Testi (v3.0)</dt>
+                    <dd
+                      className={
+                        apkTelemetry.storageIntegrityOk === false ||
+                        apkTelemetry.ramIntegrityOk === false ||
+                        apkTelemetry.cameraLiveOpenPassed === false ||
+                        (apkTelemetry.stressVoltSagMv ?? 0) >= 280
+                          ? 'r-bad'
+                          : 'r-good'
+                      }
+                    >
+                      Kısma: %{apkTelemetry.cpuThrottlePercent ?? 0} • Voltaj Δ
+                      {apkTelemetry.stressVoltSagMv ?? 0} mV • UFS{' '}
+                      {apkTelemetry.storageWriteMbps ?? '-'}/{apkTelemetry.storageReadMbps ?? '-'}{' '}
+                      MB/s • Kamera:{apkTelemetry.cameraLiveOpenPassed ? 'OK' : 'HATA'} • Akustik:
+                      {apkTelemetry.acousticLoopbackPassed ? 'OK' : 'Uyarı'}
+                    </dd>
+                  </div>
+                )}
               </>
             )}
           </dl>

@@ -372,6 +372,70 @@ export const VerificationReportView: React.FC<VerificationReportViewProps> = ({
           ? 'Tamamı Sağlam'
           : 'Eksik Test Var',
     },
+    {
+      id: 'apk-deep-hw',
+      component: 'SoC / GPU / RAM & Kablosuz (NFC / Wi-Fi / Biyometrik)',
+      expected: 'Tüm Bağlantı & Parmak İzi HW Aktif',
+      actual: apkTelemetry
+        ? `${apkTelemetry.socModel || '-'} • ${
+            apkTelemetry.totalRamMb ? `${(apkTelemetry.totalRamMb / 1024).toFixed(1)} GB RAM` : '-'
+          } • NFC: ${apkTelemetry.hasNfc ? 'Var' : 'Yok'} • Parmak İzi: ${
+            apkTelemetry.biometricHwStatus || '-'
+          }`
+        : 'APK Bağlantısı Bekleniyor',
+      status:
+        apkTelemetry?.biometricHwStatus === 'HW_UNAVAILABLE'
+          ? 'changed'
+          : apkTelemetry
+          ? 'normal'
+          : 'unknown',
+      statusLabel:
+        apkTelemetry?.biometricHwStatus === 'HW_UNAVAILABLE'
+          ? 'Biyometrik Donanım Arızalı!'
+          : apkTelemetry
+          ? 'Doğrulandı'
+          : 'APK Bekleniyor',
+    },
+    {
+      id: 'apk-auto-stress',
+      component: 'Otomatik Stres (Voltaj Çökmesi, UFS NAND, RAM, Akustik, Kamera)',
+      expected: 'ΔV < 200 mV • NAND/RAM Sağlam • Kamera/Ses OK',
+      actual: apkTelemetry?.autoStressCompleted
+        ? `Δ${apkTelemetry.stressVoltSagMv ?? 0} mV • CPU Kısma %${
+            apkTelemetry.cpuThrottlePercent ?? 0
+          } • UFS ${apkTelemetry.storageWriteMbps ?? '-'}/${
+            apkTelemetry.storageReadMbps ?? '-'
+          } MB/s • Kamera:${apkTelemetry.cameraLiveOpenPassed ? '✅' : '❌'} Akustik:${
+            apkTelemetry.acousticLoopbackPassed ? '✅' : '⚠️'
+          }`
+        : 'Stres Testi Çalıştırılmadı',
+      status: !apkTelemetry?.autoStressCompleted
+        ? 'unknown'
+        : apkTelemetry.storageIntegrityOk === false ||
+          apkTelemetry.ramIntegrityOk === false ||
+          apkTelemetry.cameraLiveOpenPassed === false ||
+          (apkTelemetry.stressVoltSagMv ?? 0) >= 280
+        ? 'changed'
+        : (apkTelemetry.stressVoltSagMv ?? 0) >= 200 ||
+          (apkTelemetry.cpuThrottlePercent ?? 0) >= 38 ||
+          apkTelemetry.acousticLoopbackPassed === false ||
+          apkTelemetry.vibrationAutoVerified === false
+        ? 'attention'
+        : 'normal',
+      statusLabel: !apkTelemetry?.autoStressCompleted
+        ? 'Test Edilmedi'
+        : apkTelemetry.storageIntegrityOk === false ||
+          apkTelemetry.ramIntegrityOk === false ||
+          apkTelemetry.cameraLiveOpenPassed === false ||
+          (apkTelemetry.stressVoltSagMv ?? 0) >= 280
+        ? 'Kritik Donanım Riski!'
+        : (apkTelemetry.stressVoltSagMv ?? 0) >= 200 ||
+          (apkTelemetry.cpuThrottlePercent ?? 0) >= 38 ||
+          apkTelemetry.acousticLoopbackPassed === false ||
+          apkTelemetry.vibrationAutoVerified === false
+        ? 'Uyarı Var'
+        : 'Stres Geçti',
+    },
   ];
 
   const normalCount = rows.filter((r) => r.status === 'normal').length;

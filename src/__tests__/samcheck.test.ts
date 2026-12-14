@@ -315,4 +315,90 @@ describe('SamCheck Smart Risk Engine & Demo Scenarios', () => {
     expect(verifiedTr.verdict).toBe('clean');
     expect(verifiedTr.findings.some((f) => f.id === 'btk-imei-verified-tr')).toBe(true);
   });
+
+  it('flags APK auto-stress voltage sag, NAND/RAM integrity failure, camera open failure, and biometric HW unavailability', () => {
+    const clean = createDemoReport('clean-tr-s24u');
+    const baseTele = {
+      updatedAtMs: Date.now(),
+      liveHz: 120,
+      physicalInches: 6.8,
+      xdpi: 500,
+      ydpi: 500,
+      isHdrSupported: true,
+      isWideColorGamut: true,
+      hasJazzhandMultitouch: true,
+      completedColorSteps: 6,
+      amoledPass: true,
+      maxTouchPoints: 10,
+      edgeCoveragePercent: 100,
+      touchGridPassed: true,
+      touchPass: true,
+      proximityPassed: true,
+      lightPassed: true,
+      currentLux: 250,
+      gyroPassed: true,
+      accelPassed: true,
+      sensorsPass: true,
+      earpiecePlayed: true,
+      speakerPlayed: true,
+      audioPass: true,
+      micPassed: true,
+      maxMicDb: 68,
+      micVerdict: true,
+      volumeUpPressed: true,
+      volumeDownPressed: true,
+      vibrationTriggered: true,
+      keysVibPass: true,
+      cameraModuleCount: 5,
+      hasHardwareOis: true,
+      torchTested: true,
+      cameraTorchPass: true,
+      hasBarometer: true,
+      currentHpa: 1013.2,
+      maxDeltaHpa: 1.2,
+      barometerSealPassed: true,
+      bodySealPass: true,
+      updatedAtIso: new Date().toISOString(),
+    };
+
+    const healthyStress = recomputeReportWithPhysicalChecks(clean, DEFAULT_PHYSICAL_CHECKS, {
+      ...baseTele,
+      biometricHwStatus: 'OK',
+      autoStressCompleted: true,
+      cpuStressScore: 4200,
+      cpuThrottlePercent: 8,
+      stressVoltSagMv: 95,
+      stressBatteryDropPct: 1,
+      storageWriteMbps: 420,
+      storageReadMbps: 980,
+      storageIntegrityOk: true,
+      ramBandwidthMbps: 3400,
+      ramIntegrityOk: true,
+      acousticLoopbackPassed: true,
+      vibrationAutoVerified: true,
+      cameraLiveOpenPassed: true,
+      cameraLiveOpenedCount: 2,
+    });
+    expect(healthyStress.verdict).toBe('clean');
+    expect(healthyStress.findings.some((f) => f.id === 'apk-auto-stress-passed')).toBe(true);
+
+    const failingStress = recomputeReportWithPhysicalChecks(clean, DEFAULT_PHYSICAL_CHECKS, {
+      ...baseTele,
+      biometricHwStatus: 'HW_UNAVAILABLE',
+      autoStressCompleted: true,
+      stressVoltSagMv: 320,
+      stressStartVoltMv: 4050,
+      stressMinVoltMv: 3730,
+      storageIntegrityOk: false,
+      ramIntegrityOk: false,
+      cameraLiveOpenPassed: false,
+      cameraLiveError: 'Camera #0 hata kodu: 4',
+    });
+    expect(failingStress.verdict).toBe('risky');
+    expect(failingStress.findings.some((f) => f.id === 'apk-biometric-hw-unavailable')).toBe(true);
+    expect(failingStress.findings.some((f) => f.id === 'apk-stress-voltage-sag')).toBe(true);
+    expect(failingStress.findings.some((f) => f.id === 'apk-storage-integrity-fail')).toBe(true);
+    expect(failingStress.findings.some((f) => f.id === 'apk-ram-integrity-fail')).toBe(true);
+    expect(failingStress.findings.some((f) => f.id === 'apk-camera-live-open-fail')).toBe(true);
+  });
 });

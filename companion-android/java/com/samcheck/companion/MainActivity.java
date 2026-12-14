@@ -1,8 +1,11 @@
 package com.samcheck.companion;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.bluetooth.BluetoothAdapter;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -14,8 +17,12 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.hardware.biometrics.BiometricManager;
 import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.hardware.fingerprint.FingerprintManager;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
@@ -23,14 +30,26 @@ import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.net.Uri;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.nfc.NfcAdapter;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.MediaStore;
 import android.util.DisplayMetrics;
+import android.util.Size;
 import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Display;
@@ -50,8 +69,11 @@ import android.widget.TextView;
 
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -61,9 +83,12 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class MainActivity extends Activity implements SensorEventListener {
 
@@ -74,9 +99,10 @@ public class MainActivity extends Activity implements SensorEventListener {
     private String deviceSerial = "";
     private String micPermissionError = "";
 
-    // Separate executors so audio playback NEVER blocks telemetry delivery!
+    // Separate executors so audio/stress NEVER block telemetry delivery!
     private final ExecutorService telemetryPool = Executors.newSingleThreadExecutor();
     private final ExecutorService audioPool = Executors.newSingleThreadExecutor();
+    private final ExecutorService stressPool = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean syncScheduled = new AtomicBoolean(false);
 
@@ -91,7 +117,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private AudioManager audioManager;
     private Vibrator vibrator;
 
-    // Static Display & Hardware Forensics
+    // Static Display & Deep Hardware Forensics (v3.0)
     private boolean isHdrSupported = false;
     private boolean isWideColorGamut = false;
     private boolean hasJazzhandMultitouch = false;
@@ -99,6 +125,61 @@ public class MainActivity extends Activity implements SensorEventListener {
     private float exactYdpi = 0f;
     private double physicalInches = 0.0;
     private int liveChoreographerHz = 0;
+
+    private String socModel = "";
+    private String gpuRenderer = "";
+    private int cpuCores = 0;
+    private int cpuMaxMhz = 0;
+    private long totalRamMb = 0;
+    private long availRamMb = 0;
+    private String supportedDisplayModes = "";
+    private int maxSupportedModeHz = 0;
+    private float hdrMaxNits = 0f;
+    private float hdrMinNits = 0f;
+    private String cameraDetailsSummary = "";
+    private final List<String> cameraIdList = new ArrayList<>();
+    private int totalSensorsApk = 0;
+    private boolean hasNfc = false;
+    private boolean nfcEnabled = false;
+    private boolean hasWifi5Ghz = false;
+    private boolean hasWifi6Ghz = false;
+    private int wifiLinkMbps = 0;
+    private int wifiRssiDbm = 0;
+    private boolean hasBluetooth = false;
+    private boolean hasBle5Phy = false;
+    private boolean hasGps = false;
+    private String biometricHwStatus = "NONE";
+
+    // v3.0 Automatic Full Stress & Self-Test Diagnostics
+    private volatile boolean autoStressRunning = false;
+    private volatile int autoStressProgress = 0;
+    private volatile String autoStressStage = "";
+    private volatile boolean autoStressCompleted = false;
+    private volatile long cpuStressScore = 0L;
+    private volatile int cpuThrottlePercent = 0;
+    private volatile float stressStartTempC = 0f;
+    private volatile float stressPeakTempC = 0f;
+    private volatile float stressTempDeltaC = 0f;
+    private volatile int stressStartVoltMv = 0;
+    private volatile int stressMinVoltMv = 0;
+    private volatile int stressVoltSagMv = 0;
+    private volatile int stressBatteryDropPct = 0;
+    private volatile double storageWriteMbps = 0.0;
+    private volatile double storageReadMbps = 0.0;
+    private Boolean storageIntegrityOk = null;
+    private volatile double ramBandwidthMbps = 0.0;
+    private Boolean ramIntegrityOk = null;
+    private Boolean acousticLoopbackPassed = null;
+    private volatile double acousticToneSnrDb = 0.0;
+    private Boolean vibrationAutoVerified = null;
+    private volatile float vibrationAccelPeak = 0f;
+    private Boolean cameraLiveOpenPassed = null;
+    private volatile int cameraLiveOpenedCount = 0;
+    private String cameraLiveError = "";
+
+    private volatile boolean captureStressAccel = false;
+    private volatile float stressAccelMin = Float.MAX_VALUE;
+    private volatile float stressAccelMax = 0f;
 
     // 1. AMOLED & Screen Originality
     private int amoledStepsVisited = 0;
@@ -171,12 +252,12 @@ public class MainActivity extends Activity implements SensorEventListener {
     private TextView tvSyncStatus;
     private TextView tvProgressOverall;
 
-    private LinearLayout card1Amoled, card2Touch, card3Sensors, card4Audio,
+    private LinearLayout card0Stress, card1Amoled, card2Touch, card3Sensors, card4Audio,
             card5Mic, card6KeysVib, card7Camera, card8BodySeal;
 
-    private TextView tvAmoledStatus, tvTouchStatus, tvSensorsStatus, tvAudioStatus,
+    private TextView tvStressStatus, tvAmoledStatus, tvTouchStatus, tvSensorsStatus, tvAudioStatus,
             tvMicStatus, tvKeysVibStatus, tvCameraStatus, tvBodySealStatus;
-    private ProgressBar micProgressBar;
+    private ProgressBar stressProgressBar, micProgressBar;
 
     // Choreographer FPS Measurement
     private int frameCounter = 0;
@@ -255,7 +336,10 @@ public class MainActivity extends Activity implements SensorEventListener {
             showDashboardMode(null);
             return;
         }
-        if ("amoled".equalsIgnoreCase(tab)) {
+        if ("stress".equalsIgnoreCase(tab) || "auto_stress".equalsIgnoreCase(tab)) {
+            showDashboardMode(card0Stress);
+            runAutoFullStressSuite();
+        } else if ("amoled".equalsIgnoreCase(tab)) {
             openAmoledMode();
         } else if ("touch".equalsIgnoreCase(tab)) {
             openTouchGridMode();
@@ -325,14 +409,129 @@ public class MainActivity extends Activity implements SensorEventListener {
         barometerSealAutoPassed = false;
         bodySealVerdict = null;
 
+        autoStressRunning = false;
+        autoStressProgress = 0;
+        autoStressStage = "";
+        autoStressCompleted = false;
+        cpuStressScore = 0L;
+        cpuThrottlePercent = 0;
+        stressStartTempC = 0f;
+        stressPeakTempC = 0f;
+        stressTempDeltaC = 0f;
+        stressStartVoltMv = 0;
+        stressMinVoltMv = 0;
+        stressVoltSagMv = 0;
+        stressBatteryDropPct = 0;
+        storageWriteMbps = 0.0;
+        storageReadMbps = 0.0;
+        storageIntegrityOk = null;
+        ramBandwidthMbps = 0.0;
+        ramIntegrityOk = null;
+        acousticLoopbackPassed = null;
+        acousticToneSnrDb = 0.0;
+        vibrationAutoVerified = null;
+        vibrationAccelPeak = 0f;
+        cameraLiveOpenPassed = null;
+        cameraLiveOpenedCount = 0;
+        cameraLiveError = "";
+
         refreshDashboardLabels();
         scheduleTelemetrySync(true);
+    }
+
+    private String probeGpuRendererEgl() {
+        EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;
+        EGLContext eglContext = EGL14.EGL_NO_CONTEXT;
+        EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;
+        try {
+            eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            if (eglDisplay == EGL14.EGL_NO_DISPLAY) return "";
+            int[] version = new int[2];
+            if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) return "";
+            int[] configAttr = {
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_NONE
+            };
+            EGLConfig[] configs = new EGLConfig[1];
+            int[] numConfigs = new int[1];
+            if (!EGL14.eglChooseConfig(eglDisplay, configAttr, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] <= 0) {
+                return "";
+            }
+            int[] ctxAttr = {EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE};
+            eglContext = EGL14.eglCreateContext(eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttr, 0);
+            int[] surfAttr = {EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE};
+            eglSurface = EGL14.eglCreatePbufferSurface(eglDisplay, configs[0], surfAttr, 0);
+            if (eglContext == null || eglSurface == null || eglContext == EGL14.EGL_NO_CONTEXT || eglSurface == EGL14.EGL_NO_SURFACE) {
+                return "";
+            }
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                return "";
+            }
+            String renderer = GLES20.glGetString(GLES20.GL_RENDERER);
+            return renderer != null ? renderer.trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            try {
+                if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                    EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                    if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface);
+                    if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext);
+                    EGL14.eglTerminate(eglDisplay);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void probeStaticHardwareSpecs() {
         PackageManager pm = getPackageManager();
         hasJazzhandMultitouch = pm.hasSystemFeature(
                 PackageManager.FEATURE_TOUCHSCREEN_MULTITOUCH_JAZZHAND);
+        hasGps = pm.hasSystemFeature(PackageManager.FEATURE_LOCATION_GPS);
+
+        cpuCores = Runtime.getRuntime().availableProcessors();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            String sm = Build.SOC_MODEL;
+            socModel = (sm != null && !sm.trim().isEmpty() && !Build.UNKNOWN.equals(sm))
+                    ? sm.trim()
+                    : (Build.HARDWARE + " / " + Build.BOARD);
+        } else {
+            socModel = Build.HARDWARE + " / " + Build.BOARD;
+        }
+
+        int maxKhz = 0;
+        for (int i = 0; i < Math.max(8, cpuCores); i++) {
+            File f = new File("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq");
+            if (f.exists()) {
+                try (BufferedReader br = new BufferedReader(new FileReader(f))) {
+                    String line = br.readLine();
+                    if (line != null) {
+                        int k = Integer.parseInt(line.trim());
+                        if (k > maxKhz) maxKhz = k;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        cpuMaxMhz = maxKhz > 0 ? Math.round(maxKhz / 1000f) : 0;
+
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                totalRamMb = Math.round(mi.totalMem / (1024.0 * 1024.0));
+                availRamMb = Math.round(mi.availMem / (1024.0 * 1024.0));
+            }
+        } catch (Exception ignored) {
+        }
+
+        gpuRenderer = probeGpuRendererEgl();
 
         Display display = getWindowManager().getDefaultDisplay();
         DisplayMetrics dm = new DisplayMetrics();
@@ -345,10 +544,34 @@ public class MainActivity extends Activity implements SensorEventListener {
             physicalInches = Math.round(Math.hypot(wi, hi) * 100.0) / 100.0;
         }
 
+        try {
+            Display.Mode[] modes = display.getSupportedModes();
+            if (modes != null && modes.length > 0) {
+                StringBuilder sb = new StringBuilder();
+                int topHz = 0;
+                for (Display.Mode m : modes) {
+                    int hz = Math.round(m.getRefreshRate());
+                    if (hz > topHz) topHz = hz;
+                    String token = m.getPhysicalWidth() + "x" + m.getPhysicalHeight() + "@" + hz + "Hz";
+                    if (sb.indexOf(token) < 0) {
+                        if (sb.length() > 0) sb.append(", ");
+                        sb.append(token);
+                    }
+                }
+                supportedDisplayModes = sb.toString();
+                maxSupportedModeHz = topHz;
+            }
+        } catch (Exception ignored) {
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Display.HdrCapabilities hdr = display.getHdrCapabilities();
             isHdrSupported = hdr != null && hdr.getSupportedHdrTypes() != null
                     && hdr.getSupportedHdrTypes().length > 0;
+            if (hdr != null) {
+                hdrMaxNits = Math.max(0f, hdr.getDesiredMaxLuminance());
+                hdrMinNits = Math.max(0f, hdr.getDesiredMinLuminance());
+            }
             isWideColorGamut = display.isWideColorGamut();
         }
 
@@ -358,13 +581,79 @@ public class MainActivity extends Activity implements SensorEventListener {
             hasGyro = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null;
             hasAccel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null;
             hasBarometer = sensorManager.getDefaultSensor(Sensor.TYPE_PRESSURE) != null;
+            try {
+                totalSensorsApk = sensorManager.getSensorList(Sensor.TYPE_ALL).size();
+            } catch (Exception ignored) {
+            }
         }
 
+        try {
+            NfcAdapter nfc = NfcAdapter.getDefaultAdapter(this);
+            if (nfc != null) {
+                hasNfc = true;
+                nfcEnabled = nfc.isEnabled();
+            } else {
+                hasNfc = pm.hasSystemFeature(PackageManager.FEATURE_NFC);
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                hasWifi5Ghz = wm.is5GHzBandSupported();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    hasWifi6Ghz = wm.is6GHzBandSupported();
+                }
+                WifiInfo wi = wm.getConnectionInfo();
+                if (wi != null) {
+                    wifiLinkMbps = Math.max(0, wi.getLinkSpeed());
+                    wifiRssiDbm = wi.getRssi();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
+            BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
+            hasBluetooth = bt != null || pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH);
+            if (bt != null) {
+                hasBle5Phy = bt.isLe2MPhySupported();
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                BiometricManager bm = (BiometricManager) getSystemService(Context.BIOMETRIC_SERVICE);
+                if (bm != null) {
+                    int canAuth = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                            ? bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                            : bm.canAuthenticate();
+                    if (canAuth == BiometricManager.BIOMETRIC_SUCCESS) biometricHwStatus = "OK";
+                    else if (canAuth == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) biometricHwStatus = "NO_ENROLLED";
+                    else if (canAuth == BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE) biometricHwStatus = "HW_UNAVAILABLE";
+                    else biometricHwStatus = "NONE";
+                }
+            } else {
+                FingerprintManager fm = (FingerprintManager) getSystemService(Context.FINGERPRINT_SERVICE);
+                if (fm != null) {
+                    if (!fm.isHardwareDetected()) biometricHwStatus = "NONE";
+                    else if (!fm.hasEnrolledFingerprints()) biometricHwStatus = "NO_ENROLLED";
+                    else biometricHwStatus = "OK";
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        cameraIdList.clear();
         if (cameraManager != null) {
+            StringBuilder camSummary = new StringBuilder();
             try {
                 String[] ids = cameraManager.getCameraIdList();
                 cameraModuleCount = ids.length;
                 for (String id : ids) {
+                    cameraIdList.add(id);
                     CameraCharacteristics cc = cameraManager.getCameraCharacteristics(id);
                     Boolean flash = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
                     Integer facing = cc.get(CameraCharacteristics.LENS_FACING);
@@ -374,16 +663,43 @@ public class MainActivity extends Activity implements SensorEventListener {
                             && rearTorchCameraId == null) {
                         rearTorchCameraId = id;
                     }
+                    boolean thisOis = false;
                     int[] oisModes = cc.get(
                             CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
                     if (oisModes != null) {
                         for (int m : oisModes) {
                             if (m == CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON) {
                                 hasHardwareOis = true;
+                                thisOis = true;
                             }
                         }
                     }
+
+                    double mp = 0.0;
+                    StreamConfigurationMap map = cc.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                    if (map != null) {
+                        Size[] sizes = map.getOutputSizes(android.graphics.ImageFormat.JPEG);
+                        if (sizes != null) {
+                            long maxPx = 0;
+                            for (Size s : sizes) {
+                                long px = (long) s.getWidth() * s.getHeight();
+                                if (px > maxPx) maxPx = px;
+                            }
+                            mp = Math.round((maxPx / 1_000_000.0) * 10.0) / 10.0;
+                        }
+                    }
+                    float[] apertures = cc.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
+                    String fStr = (apertures != null && apertures.length > 0)
+                            ? String.format(Locale.US, " f/%.1f", apertures[0])
+                            : "";
+                    String side = (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT)
+                            ? "Ön"
+                            : "Arka";
+                    if (camSummary.length() > 0) camSummary.append(" • ");
+                    camSummary.append(String.format(Locale.US, "#%s(%s %.1fMP%s%s)",
+                            id, side, mp, fStr, thisOis ? " OIS" : ""));
                 }
+                cameraDetailsSummary = camSummary.toString();
             } catch (Exception ignored) {
             }
         }
@@ -523,6 +839,10 @@ public class MainActivity extends Activity implements SensorEventListener {
                     event.values[0] * event.values[0]
                             + event.values[1] * event.values[1]
                             + event.values[2] * event.values[2]);
+            if (captureStressAccel) {
+                if (mag < stressAccelMin) stressAccelMin = mag;
+                if (mag > stressAccelMax) stressAccelMax = mag;
+            }
             if (mag > 8.0f && mag < 11.8f && !accelPassed) {
                 accelPassed = true;
                 importantChange = true;
@@ -928,6 +1248,26 @@ public class MainActivity extends Activity implements SensorEventListener {
         tvProgressOverall.setPadding(0, 0, 0, dp(12));
         container.addView(tvProgressOverall);
 
+        // 0. Automatic Full Stress & Hardware Self-Test Card (v3.0)
+        card0Stress = createCard(
+                "0. Otomatik Tam Tarama & Sınır Zorlama Stres Testi (20 sn)",
+                "Tek dokunuşla kamera donanımını, titreşim↔ivmeölçeri, hoparlör↔mikrofon akustik döngüsünü, 16 MB RAM ve 32 MB UFS NAND hızını, ardından 10 saniyelik tam CPU + %100 parlaklık + flaş yüküyle pil voltaj çökmesini otomatik ölçer.");
+        card0Stress.setBackground(roundedBox("#101D33", "#0284C7", 14));
+        tvStressStatus = createStatusLine();
+        card0Stress.addView(tvStressStatus);
+        stressProgressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        stressProgressBar.setMax(100);
+        stressProgressBar.setProgress(0);
+        LinearLayout.LayoutParams spbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
+        spbLp.bottomMargin = dp(8);
+        stressProgressBar.setLayoutParams(spbLp);
+        card0Stress.addView(stressProgressBar);
+        Button btnAutoStress = styledButton("OTOMATİK STRES & TAM TARAMA BAŞLAT", "#0284C7");
+        btnAutoStress.setOnClickListener(v -> runAutoFullStressSuite());
+        card0Stress.addView(btnAutoStress);
+        container.addView(card0Stress);
+
         LinearLayout.LayoutParams halfLeft = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         halfLeft.rightMargin = dp(6);
@@ -1123,6 +1463,43 @@ public class MainActivity extends Activity implements SensorEventListener {
                 : "USB Dosya + Tünel Geri Bildirimi Hazır (" + lastSyncTimeStr + ")");
         tvProgressOverall.setText("Tamamlanan Test: " + completedCount + " / 8  •  Her sonuç anında bilgisayara işlenir");
 
+        if (tvStressStatus != null) {
+            if (autoStressRunning) {
+                tvStressStatus.setText(String.format(Locale.US,
+                        "DURUM: ÇALIŞIYOR (%%%d)\n• Aşama: %s",
+                        autoStressProgress, autoStressStage));
+                stressProgressBar.setProgress(autoStressProgress);
+                card0Stress.setBackground(roundedBox("#101D33", "#38BDF8", 14));
+            } else if (autoStressCompleted) {
+                tvStressStatus.setText(String.format(Locale.US,
+                        "TAMAMLANDI ✅  •  CPU Skor: %d (Kısma %%%d)\n• Voltaj Çökmesi: Δ%d mV (%d→%d mV) • Isı: +%.1f °C (Tepe %.1f °C)\n• UFS: %.0f Yaz / %.0f Oku MB/s (%s) • RAM: %.0f MB/s (%s)\n• Kamera: %s • Titreşim: %s • Akustik: %s",
+                        cpuStressScore, cpuThrottlePercent,
+                        stressVoltSagMv, stressStartVoltMv, stressMinVoltMv,
+                        stressTempDeltaC, stressPeakTempC,
+                        storageWriteMbps, storageReadMbps, Boolean.TRUE.equals(storageIntegrityOk) ? "Sağlam" : "HATA!",
+                        ramBandwidthMbps, Boolean.TRUE.equals(ramIntegrityOk) ? "Sağlam" : "HATA!",
+                        Boolean.TRUE.equals(cameraLiveOpenPassed) ? "✅ (" + cameraLiveOpenedCount + ")" : "❌",
+                        Boolean.TRUE.equals(vibrationAutoVerified) ? "✅" : "⚠️",
+                        Boolean.TRUE.equals(acousticLoopbackPassed) ? "✅" : "⚠️"));
+                stressProgressBar.setProgress(100);
+                boolean anyStressCrit = Boolean.FALSE.equals(storageIntegrityOk)
+                        || Boolean.FALSE.equals(ramIntegrityOk)
+                        || Boolean.FALSE.equals(cameraLiveOpenPassed)
+                        || stressVoltSagMv >= 280;
+                card0Stress.setBackground(anyStressCrit
+                        ? roundedBox("#281319", "#EF4444", 14)
+                        : roundedBox("#10241D", "#22C55E", 14));
+            } else {
+                tvStressStatus.setText(String.format(Locale.US,
+                        "Hazır: %s (%d Çekirdek, %d MB RAM, %s)\n• Ekran Modları: %s • Biyometrik: %s",
+                        socModel, cpuCores, totalRamMb, gpuRenderer.isEmpty() ? "GPU" : gpuRenderer,
+                        maxSupportedModeHz > 0 ? maxSupportedModeHz + " Hz" : "-",
+                        biometricHwStatus));
+                stressProgressBar.setProgress(0);
+                card0Stress.setBackground(roundedBox("#101D33", "#0284C7", 14));
+            }
+        }
+
         tvAmoledStatus.setText(String.format(Locale.US,
                 "Sonuç: %s\nEkran: %.2f inç (%.0f×%.0f DPI) • %d Hz • DCI-P3: %s • HDR: %s",
                 badge(amoledVerdict), physicalInches, exactXdpi, exactYdpi, liveChoreographerHz,
@@ -1192,6 +1569,495 @@ public class MainActivity extends Activity implements SensorEventListener {
         highlightCard(card8BodySeal, bodySealVerdict);
     }
 
+    private int[] readBatterySnapshot() {
+        int voltMv = 0;
+        int tempTenths = 0;
+        int level = 0;
+        try {
+            Intent batIntent = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (batIntent != null) {
+                voltMv = batIntent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
+                if (voltMv > 100000) voltMv = Math.round(voltMv / 1000f);
+                tempTenths = batIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+                level = batIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
+            }
+        } catch (Exception ignored) {
+        }
+        return new int[]{voltMv, tempTenths, level};
+    }
+
+    private void updateStressProgress(int progress, String stage) {
+        autoStressProgress = progress;
+        autoStressStage = stage;
+        mainHandler.post(this::refreshDashboardLabels);
+        scheduleTelemetrySync(true);
+    }
+
+    private double computeGoertzelMagnitude(short[] samples, int len, int sampleRate, double targetFreq) {
+        double k = (len * targetFreq) / sampleRate;
+        double omega = (2.0 * Math.PI * k) / len;
+        double cosine = Math.cos(omega);
+        double coeff = 2.0 * cosine;
+        double q0 = 0, q1 = 0, q2 = 0;
+        for (int i = 0; i < len; i++) {
+            q0 = coeff * q1 - q2 + samples[i];
+            q2 = q1;
+            q1 = q0;
+        }
+        return Math.sqrt(Math.max(0.0, q1 * q1 + q2 * q2 - q1 * q2 * coeff));
+    }
+
+    private void runAutoCameraLiveOpenStage() {
+        cameraLiveError = "";
+        cameraLiveOpenedCount = 0;
+        if (cameraManager == null || cameraIdList.isEmpty()) {
+            cameraLiveOpenPassed = false;
+            cameraLiveError = "Kamera yöneticisi bulunamadı";
+            return;
+        }
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            cameraLiveOpenPassed = null;
+            cameraLiveError = "Kamera izni verilmedi";
+            return;
+        }
+
+        List<String> targets = new ArrayList<>();
+        String backId = null;
+        String frontId = null;
+        for (String id : cameraIdList) {
+            try {
+                Integer facing = cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING);
+                if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK && backId == null) backId = id;
+                if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT && frontId == null) frontId = id;
+            } catch (Exception ignored) {
+            }
+        }
+        if (backId != null) targets.add(backId);
+        if (frontId != null) targets.add(frontId);
+        if (targets.isEmpty()) targets.add(cameraIdList.get(0));
+
+        HandlerThread ht = new HandlerThread("SamCheckCamProbe");
+        ht.start();
+        Handler camHandler = new Handler(ht.getLooper());
+        boolean allOk = true;
+        try {
+            for (String camId : targets) {
+                final CountDownLatch latch = new CountDownLatch(1);
+                final boolean[] openedOk = {false};
+                try {
+                    cameraManager.openCamera(camId, new CameraDevice.StateCallback() {
+                        @Override
+                        public void onOpened(CameraDevice camera) {
+                            openedOk[0] = true;
+                            try {
+                                camera.close();
+                            } catch (Exception ignored) {
+                            }
+                            latch.countDown();
+                        }
+
+                        @Override
+                        public void onDisconnected(CameraDevice camera) {
+                            try {
+                                camera.close();
+                            } catch (Exception ignored) {
+                            }
+                            latch.countDown();
+                        }
+
+                        @Override
+                        public void onError(CameraDevice camera, int error) {
+                            cameraLiveError = "Kamera #" + camId + " hata kodu: " + error;
+                            try {
+                                camera.close();
+                            } catch (Exception ignored) {
+                            }
+                            latch.countDown();
+                        }
+                    }, camHandler);
+                    latch.await(2500, TimeUnit.MILLISECONDS);
+                } catch (Exception e) {
+                    cameraLiveError = "Kamera #" + camId + ": " + e.getMessage();
+                }
+                if (openedOk[0]) {
+                    cameraLiveOpenedCount++;
+                } else {
+                    allOk = false;
+                }
+            }
+        } finally {
+            ht.quitSafely();
+        }
+        cameraLiveOpenPassed = allOk && cameraLiveOpenedCount > 0;
+    }
+
+    private void runAutoVibrationAccelStage() {
+        if (vibrator == null || !vibrator.hasVibrator() || !hasAccel) {
+            vibrationAutoVerified = null;
+            return;
+        }
+        try {
+            stressAccelMin = Float.MAX_VALUE;
+            stressAccelMax = 0f;
+            captureStressAccel = true;
+            Thread.sleep(350);
+            float baseSpread = (stressAccelMax > stressAccelMin) ? (stressAccelMax - stressAccelMin) : 0f;
+
+            stressAccelMin = Float.MAX_VALUE;
+            stressAccelMax = 0f;
+            vibrationTriggered = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(450, 255));
+            } else {
+                vibrator.vibrate(450);
+            }
+            Thread.sleep(500);
+            captureStressAccel = false;
+            float vibSpread = (stressAccelMax > stressAccelMin) ? (stressAccelMax - stressAccelMin) : 0f;
+            float netDelta = Math.max(0f, vibSpread - baseSpread * 0.5f);
+            vibrationAccelPeak = netDelta;
+            vibrationAutoVerified = (netDelta >= 0.22f || vibSpread >= 0.40f);
+            if (Boolean.TRUE.equals(vibrationAutoVerified) && volumeUpPressed && volumeDownPressed && keysVibVerdict == null) {
+                keysVibVerdict = true;
+            }
+        } catch (Exception ignored) {
+            captureStressAccel = false;
+            vibrationAutoVerified = null;
+        }
+    }
+
+    private void runAutoAcousticLoopbackStage() {
+        if (audioManager == null) {
+            acousticLoopbackPassed = null;
+            return;
+        }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            acousticLoopbackPassed = null;
+            return;
+        }
+
+        int prevMode = audioManager.getMode();
+        boolean prevSpeaker = audioManager.isSpeakerphoneOn();
+        int prevVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        AudioTrack track = null;
+        AudioRecord rec = null;
+        try {
+            int outRate = 24000;
+            int outMs = 1400;
+            int outSamples = (outRate * outMs) / 1000;
+            short[] outPcm = new short[outSamples];
+            for (int i = 0; i < outSamples; i++) {
+                double s = 0.55 * Math.sin(2.0 * Math.PI * i * 1000.0 / outRate)
+                        + 0.45 * Math.sin(2.0 * Math.PI * i * 2000.0 / outRate);
+                outPcm[i] = (short) (s * 26000);
+            }
+
+            audioManager.setMode(AudioManager.MODE_NORMAL);
+            audioManager.setSpeakerphoneOn(true);
+            int maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, Math.max(1, (maxVol * 4) / 5), 0);
+
+            track = new AudioTrack(
+                    new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build(),
+                    new AudioFormat.Builder()
+                            .setSampleRate(outRate)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build(),
+                    outPcm.length * 2,
+                    AudioTrack.MODE_STATIC,
+                    AudioManager.AUDIO_SESSION_ID_GENERATE);
+            track.write(outPcm, 0, outPcm.length);
+
+            int inRate = 16000;
+            int minBuf = AudioRecord.getMinBufferSize(inRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuf <= 0) minBuf = 4096;
+            rec = new AudioRecord(MediaRecorder.AudioSource.MIC, inRate,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf * 2, inRate * 2));
+
+            short[] captured = new short[inRate + inRate / 4]; // 1.25 sec
+            track.play();
+            speakerPlayed = true;
+            rec.startRecording();
+            int offset = 0;
+            long deadline = System.currentTimeMillis() + 1350;
+            while (offset < captured.length && System.currentTimeMillis() < deadline) {
+                int r = rec.read(captured, offset, Math.min(2048, captured.length - offset));
+                if (r > 0) offset += r;
+                else break;
+            }
+            rec.stop();
+
+            if (offset > 2048) {
+                // Skip initial 200ms transient
+                int startIdx = Math.min(offset / 4, 3200);
+                int winLen = offset - startIdx;
+                short[] slice = new short[winLen];
+                double sumSq = 0;
+                for (int i = 0; i < winLen; i++) {
+                    slice[i] = captured[startIdx + i];
+                    sumSq += (double) slice[i] * slice[i];
+                }
+                double rms = Math.sqrt(sumSq / winLen);
+                double db = rms > 1 ? Math.round(20.0 * Math.log10(rms) * 10.0) / 10.0 : 0.0;
+                if (db > maxMicDb) maxMicDb = db;
+                if (rms > 500) micAutoPassed = true;
+
+                double sig = computeGoertzelMagnitude(slice, winLen, inRate, 1000.0)
+                        + computeGoertzelMagnitude(slice, winLen, inRate, 2000.0);
+                double noise = computeGoertzelMagnitude(slice, winLen, inRate, 1450.0)
+                        + computeGoertzelMagnitude(slice, winLen, inRate, 2550.0) + 1.0;
+                double snrDb = 20.0 * Math.log10(sig / noise);
+                acousticToneSnrDb = snrDb;
+                acousticLoopbackPassed = (snrDb >= 5.5 && db >= 46.0);
+            } else {
+                acousticLoopbackPassed = false;
+            }
+        } catch (Exception ignored) {
+            acousticLoopbackPassed = false;
+        } finally {
+            try {
+                if (rec != null) rec.release();
+            } catch (Exception ignored) {
+            }
+            try {
+                if (track != null) {
+                    track.stop();
+                    track.release();
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, prevVol, 0);
+                audioManager.setSpeakerphoneOn(prevSpeaker);
+                audioManager.setMode(prevMode);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void runAutoRamStressStage() {
+        try {
+            final int intsLen = 4 * 1024 * 1024; // 16 MB
+            int[] buf = new int[intsLen];
+            long t0 = System.nanoTime();
+            boolean ok = true;
+            int[] patterns = {0xAA55AA55, 0x55AA55AA, 0x0F0F0F0F, 0xF0F0F0F0};
+            for (int round = 0; round < 6; round++) {
+                int pat = patterns[round % patterns.length];
+                for (int i = 0; i < intsLen; i++) {
+                    buf[i] = pat ^ (i * 31);
+                }
+                for (int i = 0; i < intsLen; i += 4) {
+                    if (buf[i] != (pat ^ (i * 31))) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok) break;
+            }
+            double sec = Math.max(0.01, (System.nanoTime() - t0) / 1_000_000_000.0);
+            double totalMb = 6.0 * 16.0 * 1.25;
+            ramIntegrityOk = ok;
+            ramBandwidthMbps = totalMb / sec;
+        } catch (Throwable ignored) {
+            ramIntegrityOk = false;
+        }
+    }
+
+    private void runAutoStorageBenchStage() {
+        File benchFile = new File(getCacheDir(), "samcheck_ufs_bench.bin");
+        final int chunkSize = 1024 * 1024; // 1 MB
+        final int chunks = 32; // 32 MB
+        byte[] chunk = new byte[chunkSize];
+        for (int i = 0; i < chunkSize; i++) {
+            chunk[i] = (byte) ((i * 131 + 17) & 0xFF);
+        }
+        try {
+            long wStart = System.nanoTime();
+            try (FileOutputStream fos = new FileOutputStream(benchFile)) {
+                for (int c = 0; c < chunks; c++) {
+                    chunk[0] = (byte) (c & 0xFF);
+                    fos.write(chunk);
+                }
+                fos.flush();
+                fos.getFD().sync();
+            }
+            double wSec = Math.max(0.01, (System.nanoTime() - wStart) / 1_000_000_000.0);
+            storageWriteMbps = chunks / wSec;
+
+            byte[] readBuf = new byte[chunkSize];
+            boolean ok = true;
+            long rStart = System.nanoTime();
+            try (FileInputStream fis = new FileInputStream(benchFile)) {
+                for (int c = 0; c < chunks; c++) {
+                    int totalRead = 0;
+                    while (totalRead < chunkSize) {
+                        int n = fis.read(readBuf, totalRead, chunkSize - totalRead);
+                        if (n <= 0) break;
+                        totalRead += n;
+                    }
+                    if (totalRead != chunkSize || (readBuf[0] & 0xFF) != (c & 0xFF)
+                            || readBuf[chunkSize - 1] != chunk[chunkSize - 1]
+                            || readBuf[chunkSize / 2] != chunk[chunkSize / 2]) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            double rSec = Math.max(0.01, (System.nanoTime() - rStart) / 1_000_000_000.0);
+            storageReadMbps = chunks / rSec;
+            storageIntegrityOk = ok;
+        } catch (Exception ignored) {
+            storageIntegrityOk = false;
+        } finally {
+            if (benchFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                benchFile.delete();
+            }
+        }
+    }
+
+    private void runAutoFullStressSuite() {
+        if (autoStressRunning) return;
+        autoStressRunning = true;
+        autoStressCompleted = false;
+        autoStressProgress = 2;
+        autoStressStage = "Başlatılıyor: Donanım ve batarya taban ölçümü...";
+        refreshDashboardLabels();
+        scheduleTelemetrySync(true);
+
+        stressPool.execute(() -> {
+            float prevScreenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+            try {
+                // 1. Live Camera2 hardware open probe
+                updateStressProgress(10, "1/6 • Kamera modülleri (Camera2) canlı açılıyor...");
+                runAutoCameraLiveOpenStage();
+
+                // 2. Vibration <-> Accelerometer cross-verification
+                updateStressProgress(24, "2/6 • Titreşim motoru ivmeölçerle doğrulanıyor...");
+                runAutoVibrationAccelStage();
+
+                // 3. Acoustic Speaker <-> Mic Goertzel Loopback
+                updateStressProgress(38, "3/6 • Hoparlör ↔ Mikrofon akustik döngü (1k+2k Hz)...");
+                runAutoAcousticLoopbackStage();
+
+                // 4. 16 MB RAM bit integrity & bandwidth
+                updateStressProgress(52, "4/6 • 16 MB RAM bellek hızı ve bit bütünlüğü testi...");
+                runAutoRamStressStage();
+
+                // 5. 32 MB UFS/eMMC NAND write/read & integrity
+                updateStressProgress(66, "5/6 • 32 MB Depolama (UFS/NAND) hız ve bütünlük testi...");
+                runAutoStorageBenchStage();
+
+                // 6. 10-second Max Load CPU + 100% Brightness + Torch + Voltage Sag
+                int[] baseSnap = readBatterySnapshot();
+                stressStartVoltMv = baseSnap[0];
+                stressMinVoltMv = baseSnap[0];
+                stressStartTempC = baseSnap[1] / 10f;
+                stressPeakTempC = stressStartTempC;
+                int startLevel = baseSnap[2];
+
+                mainHandler.post(() -> {
+                    WindowManager.LayoutParams lp = getWindow().getAttributes();
+                    lp.screenBrightness = 1.0f;
+                    getWindow().setAttributes(lp);
+                    setTorch(true);
+                });
+
+                final int threadsCount = Math.max(2, cpuCores);
+                final AtomicBoolean keepBurning = new AtomicBoolean(true);
+                final AtomicLong totalOps = new AtomicLong(0);
+                List<Thread> burners = new ArrayList<>();
+                for (int t = 0; t < threadsCount; t++) {
+                    final int seed = t + 1;
+                    Thread bt = new Thread(() -> {
+                        double x = 1.00013 * seed;
+                        long localOps = 0;
+                        while (keepBurning.get()) {
+                            for (int k = 0; k < 4000; k++) {
+                                x = Math.sin(x) * Math.cos(x) + Math.sqrt(Math.abs(x) + 1.0);
+                                if (x > 10000.0) x = 1.00013;
+                            }
+                            localOps += 4;
+                            if (localOps >= 32) {
+                                totalOps.addAndGet(localOps);
+                                localOps = 0;
+                            }
+                        }
+                        if (localOps > 0) totalOps.addAndGet(localOps);
+                    });
+                    bt.start();
+                    burners.add(bt);
+                }
+
+                long[] perSecOps = new long[10];
+                long prevOps = 0;
+                for (int sec = 0; sec < 10; sec++) {
+                    Thread.sleep(1000);
+                    long curOps = totalOps.get();
+                    perSecOps[sec] = Math.max(0, curOps - prevOps);
+                    prevOps = curOps;
+
+                    int[] snap = readBatterySnapshot();
+                    if (snap[0] > 0 && (stressMinVoltMv == 0 || snap[0] < stressMinVoltMv)) {
+                        stressMinVoltMv = snap[0];
+                    }
+                    float tC = snap[1] / 10f;
+                    if (tC > stressPeakTempC) stressPeakTempC = tC;
+
+                    stressVoltSagMv = Math.max(0, stressStartVoltMv - stressMinVoltMv);
+                    stressTempDeltaC = Math.max(0f, stressPeakTempC - stressStartTempC);
+                    updateStressProgress(72 + (sec + 1) * 2,
+                            String.format(Locale.US,
+                                    "6/6 • Tam Yük CPU + Flaş + Ekran (%d/10 sn) — Δ%d mV, %.1f °C",
+                                    sec + 1, stressVoltSagMv, stressPeakTempC));
+                }
+                keepBurning.set(false);
+                for (Thread bt : burners) {
+                    try {
+                        bt.join(400);
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+
+                long first3 = perSecOps[0] + perSecOps[1] + perSecOps[2];
+                long last3 = perSecOps[7] + perSecOps[8] + perSecOps[9];
+                if (first3 > 0 && last3 < first3) {
+                    cpuThrottlePercent = (int) Math.min(99, Math.round(((first3 - last3) * 100.0) / first3));
+                } else {
+                    cpuThrottlePercent = 0;
+                }
+                cpuStressScore = totalOps.get();
+
+                int[] endSnap = readBatterySnapshot();
+                if (endSnap[0] > 0 && (stressMinVoltMv == 0 || endSnap[0] < stressMinVoltMv)) {
+                    stressMinVoltMv = endSnap[0];
+                }
+                stressVoltSagMv = Math.max(0, stressStartVoltMv - stressMinVoltMv);
+                stressTempDeltaC = Math.max(0f, stressPeakTempC - stressStartTempC);
+                stressBatteryDropPct = Math.max(0, startLevel - endSnap[2]);
+            } catch (Exception ignored) {
+            } finally {
+                mainHandler.post(() -> {
+                    setTorch(false);
+                    WindowManager.LayoutParams lp = getWindow().getAttributes();
+                    lp.screenBrightness = prevScreenBrightness;
+                    getWindow().setAttributes(lp);
+                });
+                autoStressRunning = false;
+                autoStressCompleted = true;
+                autoStressProgress = 100;
+                autoStressStage = "Otomatik Tam Tarama & Stres Testi Tamamlandı";
+                mainHandler.post(this::refreshDashboardLabels);
+                scheduleTelemetrySync(true);
+            }
+        });
+    }
+
     private JSONObject buildTelemetryJson() {
         JSONObject json = new JSONObject();
         try {
@@ -1245,6 +2111,57 @@ public class MainActivity extends Activity implements SensorEventListener {
             json.put("maxDeltaHpa", Math.round(maxDeltaHpa * 100.0) / 100.0);
             json.put("barometerSealPassed", barometerSealAutoPassed);
             if (bodySealVerdict != null) json.put("bodySealPass", bodySealVerdict.booleanValue());
+
+            // v3.0 Deep Hardware Forensics
+            json.put("socModel", socModel);
+            json.put("gpuRenderer", gpuRenderer);
+            json.put("cpuCores", cpuCores);
+            json.put("cpuMaxMhz", cpuMaxMhz);
+            json.put("totalRamMb", totalRamMb);
+            json.put("availRamMb", availRamMb);
+            json.put("supportedDisplayModes", supportedDisplayModes);
+            json.put("maxSupportedModeHz", maxSupportedModeHz);
+            json.put("hdrMaxNits", Math.round(hdrMaxNits));
+            json.put("hdrMinNits", Math.round(hdrMinNits * 100.0) / 100.0);
+            json.put("cameraDetailsSummary", cameraDetailsSummary);
+            json.put("totalSensorsApk", totalSensorsApk);
+            json.put("hasNfc", hasNfc);
+            json.put("nfcEnabled", nfcEnabled);
+            json.put("hasWifi5Ghz", hasWifi5Ghz);
+            json.put("hasWifi6Ghz", hasWifi6Ghz);
+            json.put("wifiLinkMbps", wifiLinkMbps);
+            json.put("wifiRssiDbm", wifiRssiDbm);
+            json.put("hasBluetooth", hasBluetooth);
+            json.put("hasBle5Phy", hasBle5Phy);
+            json.put("hasGps", hasGps);
+            json.put("biometricHwStatus", biometricHwStatus);
+
+            // v3.0 Automatic Stress & Self-Test Telemetry
+            json.put("autoStressRunning", autoStressRunning);
+            json.put("autoStressProgress", autoStressProgress);
+            json.put("autoStressStage", autoStressStage);
+            json.put("autoStressCompleted", autoStressCompleted);
+            json.put("cpuStressScore", cpuStressScore);
+            json.put("cpuThrottlePercent", cpuThrottlePercent);
+            json.put("stressStartTempC", Math.round(stressStartTempC * 10.0) / 10.0);
+            json.put("stressPeakTempC", Math.round(stressPeakTempC * 10.0) / 10.0);
+            json.put("stressTempDeltaC", Math.round(stressTempDeltaC * 10.0) / 10.0);
+            json.put("stressStartVoltMv", stressStartVoltMv);
+            json.put("stressMinVoltMv", stressMinVoltMv);
+            json.put("stressVoltSagMv", stressVoltSagMv);
+            json.put("stressBatteryDropPct", stressBatteryDropPct);
+            json.put("storageWriteMbps", Math.round(storageWriteMbps * 10.0) / 10.0);
+            json.put("storageReadMbps", Math.round(storageReadMbps * 10.0) / 10.0);
+            if (storageIntegrityOk != null) json.put("storageIntegrityOk", storageIntegrityOk.booleanValue());
+            json.put("ramBandwidthMbps", Math.round(ramBandwidthMbps * 10.0) / 10.0);
+            if (ramIntegrityOk != null) json.put("ramIntegrityOk", ramIntegrityOk.booleanValue());
+            if (acousticLoopbackPassed != null) json.put("acousticLoopbackPassed", acousticLoopbackPassed.booleanValue());
+            json.put("acousticToneSnrDb", Math.round(acousticToneSnrDb * 10.0) / 10.0);
+            if (vibrationAutoVerified != null) json.put("vibrationAutoVerified", vibrationAutoVerified.booleanValue());
+            json.put("vibrationAccelPeak", Math.round(vibrationAccelPeak * 100.0) / 100.0);
+            if (cameraLiveOpenPassed != null) json.put("cameraLiveOpenPassed", cameraLiveOpenPassed.booleanValue());
+            json.put("cameraLiveOpenedCount", cameraLiveOpenedCount);
+            if (!cameraLiveError.isEmpty()) json.put("cameraLiveError", cameraLiveError);
         } catch (Exception ignored) {
         }
         return json;

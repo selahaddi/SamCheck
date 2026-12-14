@@ -193,6 +193,7 @@ export type ForcedTestActionType =
   | 'apk_camera_test'
   | 'apk_torch_test'
   | 'apk_barometer_test'
+  | 'apk_auto_stress_test'
   | 'open_factory_dialer'
   | 'open_imei_dialer';
 
@@ -257,6 +258,57 @@ export interface CompanionApkTelemetry {
   maxDeltaHpa: number;
   barometerSealPassed: boolean;
   bodySealPass: boolean | null;
+
+  // v3.0 Deep Hardware Forensics (auto-probed via Android APIs)
+  socModel?: string;
+  gpuRenderer?: string;
+  cpuCores?: number;
+  cpuMaxMhz?: number;
+  totalRamMb?: number;
+  availRamMb?: number;
+  supportedDisplayModes?: string;
+  maxSupportedModeHz?: number;
+  hdrMaxNits?: number;
+  hdrMinNits?: number;
+  cameraDetailsSummary?: string;
+  totalSensorsApk?: number;
+  hasNfc?: boolean;
+  nfcEnabled?: boolean;
+  hasWifi5Ghz?: boolean;
+  hasWifi6Ghz?: boolean;
+  wifiLinkMbps?: number;
+  wifiRssiDbm?: number;
+  hasBluetooth?: boolean;
+  hasBle5Phy?: boolean;
+  hasGps?: boolean;
+  biometricHwStatus?: string;
+
+  // v3.0 Automatic Full Stress & Self-Test Diagnostics
+  autoStressRunning?: boolean;
+  autoStressProgress?: number;
+  autoStressStage?: string;
+  autoStressCompleted?: boolean;
+  cpuStressScore?: number;
+  cpuThrottlePercent?: number;
+  stressStartTempC?: number;
+  stressPeakTempC?: number;
+  stressTempDeltaC?: number;
+  stressStartVoltMv?: number;
+  stressMinVoltMv?: number;
+  stressVoltSagMv?: number;
+  stressBatteryDropPct?: number;
+  storageWriteMbps?: number;
+  storageReadMbps?: number;
+  storageIntegrityOk?: boolean | null;
+  ramBandwidthMbps?: number;
+  ramIntegrityOk?: boolean | null;
+  acousticLoopbackPassed?: boolean | null;
+  acousticToneSnrDb?: number;
+  vibrationAutoVerified?: boolean | null;
+  vibrationAccelPeak?: number;
+  cameraLiveOpenPassed?: boolean | null;
+  cameraLiveOpenedCount?: number;
+  cameraLiveError?: string;
 
   updatedAtIso: string;
 }
