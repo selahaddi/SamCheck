@@ -55,6 +55,20 @@ export interface DeviceSecurity {
   knoxGuardState?: string | null;
   mdmOwnerDetected?: boolean;
   vbmetaUnlocked?: boolean | null;
+  /** Hardware-signed boot state from the companion APK (cannot be faked by hidden root) */
+  hardwareAttestation?: HardwareAttestationResult | null;
+}
+
+export interface HardwareAttestationResult {
+  status: 'verified' | 'untrusted_root' | 'invalid_chain' | 'challenge_mismatch' | 'revoked' | 'parse_error';
+  securityLevel: 'Software' | 'TrustedEnvironment' | 'StrongBox' | null;
+  deviceLocked: boolean | null;
+  verifiedBootState: 'Verified' | 'SelfSigned' | 'Unverified' | 'Failed' | null;
+  /** YYYYMM or YYYYMMDD */
+  osPatchLevel: number | null;
+  rootLabel: string | null;
+  revocationChecked: boolean;
+  detail?: string;
 }
 
 export type BtkVerificationStatus =
@@ -343,6 +357,15 @@ export interface CompanionApkTelemetry {
   cameraLiveOpenPassed?: boolean | null;
   cameraLiveOpenedCount?: number;
   cameraLiveError?: string;
+
+  /** Stage 6 ran with the USB cable unplugged (true) or while charging (false) */
+  stressOnBattery?: boolean | null;
+  stressPeakDrawMa?: number;
+
+  /** Android Key Attestation certificate chain (base64 DER, leaf first) */
+  attestationChain?: string[];
+  attestationChallenge?: string;
+  attestationError?: string;
 
   updatedAtIso: string;
 }

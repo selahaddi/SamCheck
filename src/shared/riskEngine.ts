@@ -58,6 +58,7 @@ export function evaluateDeviceRisks(params: {
 } {
   const {
     identity,
+    software,
     security,
     battery,
     storage,
@@ -170,10 +171,24 @@ export function evaluateDeviceRisks(params: {
     }
 
     let stressHadIssue = false;
+    // Voltage sag only means something when measured on battery: on USB the charger props the
+    // voltage up (hides a weak battery) and the reading is not trustworthy either way.
+    const sagReliable = apkTelemetry.stressOnBattery === true;
+
+    if (apkTelemetry.autoStressCompleted && !sagReliable) {
+      findings.push({
+        id: 'apk-stress-on-charger',
+        severity: 'info',
+        title: 'Pil Voltaj Testi Şarjdayken Yapıldı — Sonuç Kesin Değil',
+        description:
+          'Stres testinin pil aşamasında USB kablosu takılıydı; şarj akımı voltaj düşüşünü gizler. Kesin pil sonucu için testi tekrar başlatın ve telefon "kabloyu çıkarın" dediğinde kabloyu 15 saniyeliğine çıkarın (sonuçlar kablo geri takılınca aktarılır).',
+      });
+    }
 
     if (
-      (apkTelemetry.stressVoltSagMv !== undefined && apkTelemetry.stressVoltSagMv >= 280) ||
-      (apkTelemetry.stressBatteryDropPct !== undefined && apkTelemetry.stressBatteryDropPct >= 4)
+      sagReliable &&
+      ((apkTelemetry.stressVoltSagMv !== undefined && apkTelemetry.stressVoltSagMv >= 280) ||
+        (apkTelemetry.stressBatteryDropPct !== undefined && apkTelemetry.stressBatteryDropPct >= 4))
     ) {
       stressHadIssue = true;
       score -= 24;
@@ -183,7 +198,7 @@ export function evaluateDeviceRisks(params: {
         title: `Tam Yük Stres Testinde Ağır Batarya Voltaj Çökmesi (Δ${apkTelemetry.stressVoltSagMv ?? '?'} mV)`,
         description: `10 saniyelik tam CPU + parlaklık + flaş yükü altında batarya voltajı ${apkTelemetry.stressStartVoltMv ?? '?'} mV seviyesinden ${apkTelemetry.stressMinVoltMv ?? '?'} mV seviyesine çöktü (şarj düşüşü: %${apkTelemetry.stressBatteryDropPct ?? 0}). Pil sayacı sıfırlanmış olsa bile bu yüksek iç direnç, bataryanın ömrünü doldurduğunu veya kalitesiz yan sanayi pil takıldığını kanıtlar.`,
       });
-    } else if (apkTelemetry.stressVoltSagMv !== undefined && apkTelemetry.stressVoltSagMv >= 200) {
+    } else if (sagReliable && apkTelemetry.stressVoltSagMv !== undefined && apkTelemetry.stressVoltSagMv >= 200) {
       stressHadIssue = true;
       score -= 10;
       findings.push({
@@ -432,6 +447,83 @@ export function evaluateDeviceRisks(params: {
       description:
         'Bu cihazda kurumsal yönetim (MDM) veya taksitli/operatör Knox Guard kilidi görünüyor. Faturası veya taksiti ödenmediğinde cihaz uzaktan kilitlenip tamamen kullanılamaz hale gelebilir. Kesinlikle resmi fatura ve kilit kaldırma teyidi olmadan satın almayın.',
     });
+  }
+
+  // 3b. Hardware-signed proof (Android Key Attestation): cannot be faked by hidden root
+  const att = security.hardwareAttestation;
+  if (att) {
+    if (att.status === 'verified' && att.securityLevel && att.securityLevel !== 'Software') {
+      const hwUnlocked =
+        att.deviceLocked === false || (att.verifiedBootState !== null && att.verifiedBootState !== 'Verified');
+      if (hwUnlocked) {
+        const propsClaimLocked = security.bootloaderLocked !== false;
+        score -= propsClaimLocked ? 35 : 5;
+        findings.push({
+          id: 'hw-attest-unlocked',
+          severity: 'critical',
+          title: propsClaimLocked
+            ? 'Gizlenmiş Müdahale: Donanım İmzası Bootloader\'ın Açık Olduğunu Kanıtlıyor!'
+            : 'Donanım İmzasıyla Teyit: Bootloader Açık / Doğrulanmamış Açılış',
+          description: `Telefonun güvenli donanımı (${att.securityLevel}) Google zinciriyle imzalı olarak "kilit: ${
+            att.deviceLocked === false ? 'AÇIK' : 'kilitli'
+          }, açılış: ${att.verifiedBootState ?? '?'}" bildiriyor.${
+            propsClaimLocked
+              ? ' Sistem ayarları ise kilitli/temiz görünüyor; bu, root veya değiştirilmiş yazılımın gizlendiğini gösterir. Diğer "temiz" sonuçlara güvenmeyin.'
+              : ''
+          }`,
+        });
+      } else {
+        findings.push({
+          id: 'hw-attest-verified',
+          severity: 'good',
+          title: 'Donanım İmzalı Doğrulama Geçti (Kilitli + Doğrulanmış Açılış)',
+          description: `Telefonun güvenli donanımı (${att.securityLevel}) bootloader'ın kilitli ve açılışın doğrulanmış olduğunu Google kök sertifikasına (${
+            att.rootLabel
+          }) bağlı imzayla kanıtladı${att.revocationChecked ? '; anahtar iptal listesinde değil' : ''}. Bu sonuç gizlenmiş root ile taklit edilemez.`,
+        });
+      }
+
+      if (att.osPatchLevel && software.securityPatchDate) {
+        const propPatch = software.securityPatchDate.replace(/\D/g, '').slice(0, 6);
+        const hwPatch = String(att.osPatchLevel).slice(0, 6);
+        if (propPatch.length === 6 && hwPatch.length === 6 && propPatch !== hwPatch) {
+          score -= 12;
+          findings.push({
+            id: 'hw-attest-patch-mismatch',
+            severity: 'warning',
+            title: `Yazılım Sürüm Bilgisi Tutarsız (Sistem: ${propPatch.slice(0, 4)}-${propPatch.slice(4)} / Donanım: ${hwPatch.slice(0, 4)}-${hwPatch.slice(4)})`,
+            description:
+              'Sistemin gösterdiği güvenlik yaması tarihi ile güvenli donanımın imzaladığı tarih farklı. Sistem bilgileri değiştirilmiş (sahte sürüm) olabilir.',
+          });
+        }
+      }
+    } else if (att.status === 'verified') {
+      findings.push({
+        id: 'hw-attest-software-only',
+        severity: 'info',
+        title: 'Donanım Güvenli Bölgesi Bulunamadı (Yalnızca Yazılım Doğrulaması)',
+        description: 'Bu cihaz anahtar doğrulamasını donanım yerine yazılımla yaptı; bootloader durumu donanımla kanıtlanamadı.',
+      });
+    } else if (att.status === 'revoked') {
+      score -= 30;
+      findings.push({
+        id: 'hw-attest-revoked',
+        severity: 'critical',
+        title: 'Sahte Güvenlik Kanıtı: İptal Edilmiş (Sızdırılmış) Donanım Anahtarı!',
+        description:
+          'Cihazın sunduğu donanım anahtarı Google tarafından iptal edilmiş. Bu genellikle sızdırılmış bir "keybox" ile root gizleme yapıldığını gösterir.',
+      });
+    } else if (att.status !== 'parse_error') {
+      score -= 15;
+      findings.push({
+        id: 'hw-attest-invalid',
+        severity: 'warning',
+        title: 'Donanım İmzalı Doğrulama Geçersiz',
+        description: `Cihazın sunduğu güvenlik sertifikası doğrulanamadı (${
+          att.detail || att.status
+        }). Cihaz sahte bir güvenlik kanıtı üretiyor olabilir; bootloader ve root sonuçlarına temkinli yaklaşın.`,
+      });
+    }
   }
 
   // 4. Bootloader, VBMeta, SELinux & Root / Unofficial ROM checks

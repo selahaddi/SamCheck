@@ -40,6 +40,9 @@ import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
 import android.opengl.GLES20;
 import android.os.BatteryManager;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -67,6 +70,7 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -78,6 +82,9 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPairGenerator;
+import java.security.KeyStore;
+import java.security.cert.Certificate;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -165,6 +172,16 @@ public class MainActivity extends Activity implements SensorEventListener {
     private volatile int stressMinVoltMv = 0;
     private volatile int stressVoltSagMv = 0;
     private volatile int stressBatteryDropPct = 0;
+    /** true = stage 6 ran with the USB cable unplugged (real battery sag), false = while charging */
+    private volatile Boolean stressOnBattery = null;
+    /** Highest battery discharge current seen under full load (mA, positive number) */
+    private volatile int stressPeakDrawMa = 0;
+
+    // Hardware key attestation (verified on the PC against Google's root certificates)
+    private volatile String lastAttestedChallenge = "";
+    private volatile JSONArray attestationChain = null;
+    private volatile String attestationChallengeHex = "";
+    private volatile String attestationError = "";
     private volatile double storageWriteMbps = 0.0;
     private volatile double storageReadMbps = 0.0;
     private Boolean storageIntegrityOk = null;
@@ -335,6 +352,13 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (extraToken != null && !extraToken.trim().isEmpty()) {
             sessionToken = extraToken.trim();
         }
+        String extraChallenge = intent.getStringExtra("attest_challenge");
+        if (extraChallenge != null && extraChallenge.matches("[0-9a-fA-F]{16,128}")
+                && !extraChallenge.equalsIgnoreCase(lastAttestedChallenge)) {
+            lastAttestedChallenge = extraChallenge;
+            final String ch = extraChallenge;
+            new Thread(() -> runKeyAttestation(ch), "SamCheckAttest").start();
+        }
         String tab = intent.getStringExtra("start_tab");
         if ("reset".equalsIgnoreCase(tab)) {
             resetAllTests();
@@ -427,6 +451,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         stressMinVoltMv = 0;
         stressVoltSagMv = 0;
         stressBatteryDropPct = 0;
+        stressOnBattery = null;
+        stressPeakDrawMa = 0;
         storageWriteMbps = 0.0;
         storageReadMbps = 0.0;
         storageIntegrityOk = null;
@@ -1574,10 +1600,17 @@ public class MainActivity extends Activity implements SensorEventListener {
         highlightCard(card8BodySeal, bodySealVerdict);
     }
 
+    /**
+     * {voltageMv, tempTenthsC, levelPct, plugged(0/1), currentMa(+charge / -discharge)}.
+     * The sticky ACTION_BATTERY_CHANGED voltage can be many seconds old, so the live sysfs value
+     * is preferred when readable.
+     */
     private int[] readBatterySnapshot() {
         int voltMv = 0;
         int tempTenths = 0;
         int level = 0;
+        int plugged = 0;
+        int currentMa = 0;
         try {
             Intent batIntent = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (batIntent != null) {
@@ -1585,10 +1618,76 @@ public class MainActivity extends Activity implements SensorEventListener {
                 if (voltMv > 100000) voltMv = Math.round(voltMv / 1000f);
                 tempTenths = batIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
                 level = batIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
+                plugged = batIntent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0 ? 1 : 0;
             }
         } catch (Exception ignored) {
         }
-        return new int[]{voltMv, tempTenths, level};
+        int liveMv = readSysfsInt("/sys/class/power_supply/battery/voltage_now");
+        if (liveMv > 0) {
+            voltMv = liveMv > 100000 ? Math.round(liveMv / 1000f) : liveMv;
+        }
+        try {
+            BatteryManager bm = (BatteryManager) getSystemService(Context.BATTERY_SERVICE);
+            if (bm != null) {
+                int cur = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+                if (cur != Integer.MIN_VALUE) {
+                    currentMa = Math.abs(cur) > 20000 ? Math.round(cur / 1000f) : cur;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return new int[]{voltMv, tempTenths, level, plugged, currentMa};
+    }
+
+    private int readSysfsInt(String path) {
+        try (BufferedReader br = new BufferedReader(new FileReader(path))) {
+            String line = br.readLine();
+            return line == null ? 0 : Integer.parseInt(line.trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Android Key Attestation: the phone's secure hardware signs a certificate chain that states
+     * whether the bootloader is locked and the boot was verified. Unlike getprop values, this
+     * cannot be faked by hidden root (Magisk resetprop); the PC verifies the chain.
+     */
+    private void runKeyAttestation(String challengeHex) {
+        final String alias = "samcheck_attest";
+        attestationError = "";
+        try {
+            byte[] challenge = new byte[challengeHex.length() / 2];
+            for (int i = 0; i < challenge.length; i++) {
+                challenge[i] = (byte) Integer.parseInt(challengeHex.substring(i * 2, i * 2 + 2), 16);
+            }
+            KeyPairGenerator kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
+            kpg.initialize(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                    .setDigests(KeyProperties.DIGEST_SHA256)
+                    .setAttestationChallenge(challenge)
+                    .build());
+            kpg.generateKeyPair();
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            Certificate[] chain = ks.getCertificateChain(alias);
+            JSONArray arr = new JSONArray();
+            if (chain != null) {
+                for (Certificate c : chain) {
+                    arr.put(Base64.encodeToString(c.getEncoded(), Base64.NO_WRAP));
+                }
+            }
+            try {
+                ks.deleteEntry(alias);
+            } catch (Exception ignored) {
+            }
+            attestationChain = arr;
+            attestationChallengeHex = challengeHex.toLowerCase(Locale.US);
+        } catch (Throwable t) {
+            attestationChain = null;
+            attestationChallengeHex = challengeHex.toLowerCase(Locale.US);
+            attestationError = t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage());
+        }
+        scheduleTelemetrySync(true);
     }
 
     private void updateStressProgress(int progress, String stage) {
@@ -1987,6 +2086,18 @@ public class MainActivity extends Activity implements SensorEventListener {
                 runAutoStorageBenchStage();
 
                 // 6. 10-second Max Load CPU + 100% Brightness + Torch + Voltage Sag
+                // While on USB the charger props the voltage up and hides a weak battery:
+                // ask the user to unplug for up to 30 s (results are kept and sync after re-plug).
+                int[] plugSnap = readBatterySnapshot();
+                if (plugSnap[3] == 1) {
+                    for (int w = 30; w > 0 && readBatterySnapshot()[3] == 1; w--) {
+                        updateStressProgress(70, String.format(Locale.US,
+                                "6/6 • Gerçek pil ölçümü için USB kablosunu ŞİMDİ çıkarın (%d sn)... Çıkarmazsanız test şarjdayken yapılır.", w));
+                        Thread.sleep(1000);
+                    }
+                }
+                stressOnBattery = readBatterySnapshot()[3] == 0;
+                stressPeakDrawMa = 0;
                 int[] baseSnap = readBatterySnapshot();
                 stressStartVoltMv = baseSnap[0];
                 stressMinVoltMv = baseSnap[0];
@@ -2041,6 +2152,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                     }
                     float tC = snap[1] / 10f;
                     if (tC > stressPeakTempC) stressPeakTempC = tC;
+                    if (snap[4] < 0 && -snap[4] > stressPeakDrawMa) stressPeakDrawMa = -snap[4];
 
                     stressVoltSagMv = Math.max(0, stressStartVoltMv - stressMinVoltMv);
                     stressTempDeltaC = Math.max(0f, stressPeakTempC - stressStartTempC);
@@ -2073,6 +2185,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                 stressVoltSagMv = Math.max(0, stressStartVoltMv - stressMinVoltMv);
                 stressTempDeltaC = Math.max(0f, stressPeakTempC - stressStartTempC);
                 stressBatteryDropPct = Math.max(0, startLevel - endSnap[2]);
+                if (Boolean.TRUE.equals(stressOnBattery)) {
+                    updateStressProgress(98, "Ölçüm tamam — USB kablosunu tekrar takın; sonuçlar bilgisayara otomatik aktarılacak.");
+                }
             } catch (Exception ignored) {
             } finally {
                 mainHandler.post(() -> {
@@ -2195,6 +2310,11 @@ public class MainActivity extends Activity implements SensorEventListener {
             if (cameraLiveOpenPassed != null) json.put("cameraLiveOpenPassed", cameraLiveOpenPassed.booleanValue());
             json.put("cameraLiveOpenedCount", cameraLiveOpenedCount);
             if (!cameraLiveError.isEmpty()) json.put("cameraLiveError", cameraLiveError);
+            if (stressOnBattery != null) json.put("stressOnBattery", stressOnBattery.booleanValue());
+            json.put("stressPeakDrawMa", stressPeakDrawMa);
+            if (attestationChain != null) json.put("attestationChain", attestationChain);
+            if (!attestationChallengeHex.isEmpty()) json.put("attestationChallenge", attestationChallengeHex);
+            if (!attestationError.isEmpty()) json.put("attestationError", attestationError);
         } catch (Exception ignored) {
         }
         return json;

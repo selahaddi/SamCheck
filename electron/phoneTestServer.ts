@@ -179,6 +179,20 @@ export function ingestApkTelemetryPayload(
       cameraLiveOpenedCount:
         typeof p.cameraLiveOpenedCount === 'number' ? p.cameraLiveOpenedCount : undefined,
       cameraLiveError: typeof p.cameraLiveError === 'string' ? p.cameraLiveError : undefined,
+      stressOnBattery: typeof p.stressOnBattery === 'boolean' ? p.stressOnBattery : null,
+      stressPeakDrawMa: typeof p.stressPeakDrawMa === 'number' ? p.stressPeakDrawMa : undefined,
+      attestationChain:
+        Array.isArray(p.attestationChain) &&
+        p.attestationChain.length <= 10 &&
+        p.attestationChain.every((c: unknown) => typeof c === 'string' && c.length < 16384)
+          ? (p.attestationChain as string[])
+          : undefined,
+      attestationChallenge:
+        typeof p.attestationChallenge === 'string' && /^[0-9a-f]{16,128}$/i.test(p.attestationChallenge)
+          ? p.attestationChallenge
+          : undefined,
+      attestationError:
+        typeof p.attestationError === 'string' ? p.attestationError.slice(0, 300) : undefined,
 
       updatedAtIso: new Date().toISOString(),
     };

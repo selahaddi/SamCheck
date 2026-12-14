@@ -394,6 +394,7 @@ describe('SamCheck Smart Risk Engine & Demo Scenarios', () => {
       ...baseTele,
       biometricHwStatus: 'HW_UNAVAILABLE',
       autoStressCompleted: true,
+      stressOnBattery: true,
       stressVoltSagMv: 320,
       stressStartVoltMv: 4050,
       stressMinVoltMv: 3730,
@@ -606,5 +607,70 @@ describe('SamCheck real-device fixtures (Galaxy A50, Android 11)', () => {
     const o = classifyOrigin('SM-A505F', 'XYZ', 'TR');
     expect(o.origin).toBe('UNKNOWN');
     expect(classifyOrigin('SM-A505F', 'XYZ', 'DE').origin).toBe('FOREIGN');
+  });
+});
+
+describe('SamCheck v3.2 hardware attestation & on-battery stress rules', () => {
+  const clean = createDemoReport('clean-tr-s24u');
+  const withAtt = (att: Record<string, unknown>) =>
+    recomputeReportWithPhysicalChecks(
+      {
+        ...clean,
+        security: {
+          ...clean.security,
+          hardwareAttestation: {
+            status: 'verified',
+            securityLevel: 'TrustedEnvironment',
+            deviceLocked: true,
+            verifiedBootState: 'Verified',
+            osPatchLevel: null,
+            rootLabel: 'Google Hardware Attestation Root (RSA)',
+            revocationChecked: true,
+            ...att,
+          } as never,
+        },
+      },
+      ALL_PASSED_CHECKS
+    );
+
+  it('confirms a locked, verified boot with a good finding', () => {
+    const r = withAtt({});
+    expect(r.verdict).toBe('clean');
+    expect(r.findings.some((f) => f.id === 'hw-attest-verified')).toBe(true);
+  });
+
+  it('exposes hidden root: props say locked but hardware says unlocked', () => {
+    const r = withAtt({ deviceLocked: false, verifiedBootState: 'Unverified' });
+    expect(r.verdict).toBe('risky');
+    const f = r.findings.find((x) => x.id === 'hw-attest-unlocked');
+    expect(f?.title).toContain('Gizlenmiş');
+  });
+
+  it('flags revoked keys, invalid chains and patch-level mismatches', () => {
+    expect(withAtt({ status: 'revoked' }).findings.some((f) => f.id === 'hw-attest-revoked')).toBe(true);
+    expect(withAtt({ status: 'untrusted_root' }).findings.some((f) => f.id === 'hw-attest-invalid')).toBe(true);
+    const patch = withAtt({ osPatchLevel: 202001 });
+    expect(patch.findings.some((f) => f.id === 'hw-attest-patch-mismatch')).toBe(true);
+  });
+
+  it('only penalises voltage sag measured on battery, not on the USB charger', () => {
+    const tele = {
+      updatedAtMs: Date.now(), liveHz: 120, physicalInches: 6.8, xdpi: 500, ydpi: 500,
+      isHdrSupported: true, isWideColorGamut: true, hasJazzhandMultitouch: true,
+      completedColorSteps: 6, amoledPass: true, maxTouchPoints: 10, edgeCoveragePercent: 100,
+      touchGridPassed: true, touchPass: true, proximityPassed: true, lightPassed: true,
+      currentLux: 250, gyroPassed: true, accelPassed: true, sensorsPass: true,
+      earpiecePlayed: true, speakerPlayed: true, audioPass: true, micPassed: true,
+      maxMicDb: 68, micVerdict: true, volumeUpPressed: true, volumeDownPressed: true,
+      vibrationTriggered: true, keysVibPass: true, cameraModuleCount: 5, hasHardwareOis: true,
+      torchTested: true, cameraTorchPass: true, hasBarometer: true, currentHpa: 1013,
+      maxDeltaHpa: 1.2, barometerSealPassed: true, bodySealPass: true,
+      updatedAtIso: new Date().toISOString(), autoStressCompleted: true, stressVoltSagMv: 400,
+    };
+    const onCharger = recomputeReportWithPhysicalChecks(clean, ALL_PASSED_CHECKS, { ...tele, stressOnBattery: false });
+    expect(onCharger.findings.some((f) => f.id === 'apk-stress-voltage-sag')).toBe(false);
+    expect(onCharger.findings.some((f) => f.id === 'apk-stress-on-charger')).toBe(true);
+    const onBattery = recomputeReportWithPhysicalChecks(clean, ALL_PASSED_CHECKS, { ...tele, stressOnBattery: true });
+    expect(onBattery.findings.some((f) => f.id === 'apk-stress-voltage-sag')).toBe(true);
   });
 });

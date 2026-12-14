@@ -357,6 +357,34 @@ export const VerificationReportView: React.FC<VerificationReportViewProps> = ({
           ? 'Anabant Bilinmiyor'
           : 'Normal',
     },
+    (() => {
+      const att = report.security.hardwareAttestation;
+      const hwOk =
+        att?.status === 'verified' &&
+        att.securityLevel !== 'Software' &&
+        att.deviceLocked === true &&
+        att.verifiedBootState === 'Verified';
+      return {
+        id: 'hw-attestation',
+        component: 'Donanım İmzalı Doğrulama (Key Attestation)',
+        expected: 'Kilitli + Verified (Google Kök İmzalı)',
+        actual: !att
+          ? 'Test APK açılınca otomatik yapılır'
+          : att.status === 'verified'
+          ? `${att.securityLevel} • Kilit: ${att.deviceLocked === false ? 'AÇIK' : att.deviceLocked ? 'Kilitli' : '?'} • Açılış: ${att.verifiedBootState ?? '?'}`
+          : att.detail || att.status,
+        status: (!att ? 'unknown' : hwOk ? 'normal' : att.status === 'parse_error' ? 'unknown' : 'changed') as RowStatus,
+        statusLabel: !att
+          ? 'Bekleniyor'
+          : hwOk
+          ? 'Kanıtlandı'
+          : att.status === 'verified' && att.securityLevel === 'Software'
+          ? 'Donanım Yok'
+          : att.status === 'parse_error'
+          ? 'Okunamadı'
+          : 'Müdahale / Geçersiz!',
+      };
+    })(),
     ...(acc
       ? [
           {

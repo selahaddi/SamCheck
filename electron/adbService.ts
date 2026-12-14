@@ -13,6 +13,7 @@ import {
   DeviceInspectionReport,
   DeviceScreenshotResult,
   ForcedActionResult,
+  HardwareAttestationResult,
   ForcedTestActionType,
   InstalledAppInfo,
   PackageScanResult,
@@ -39,12 +40,14 @@ import {
   setActiveTelemetrySerial,
   TELEMETRY_SESSION_TOKEN,
 } from './phoneTestServer';
+import { prefetchRevocationList, verifyAttestationChain } from './keyAttestation';
+import crypto from 'node:crypto';
 
 const execFileAsync = promisify(execFile);
 
 export const COMPANION_PACKAGE = 'com.samcheck.companion';
 export const COMPANION_ACTIVITY = 'com.samcheck.companion/.MainActivity';
-export const COMPANION_REQUIRED_VERSION = 5;
+export const COMPANION_REQUIRED_VERSION = 6;
 const TELEMETRY_DEVICE_PATH =
   '/sdcard/Android/data/com.samcheck.companion/files/samcheck_telemetry.json';
 
@@ -799,6 +802,45 @@ export function buildConnectivity(params: {
   };
 }
 
+// ---------------------------------------------------------------- hardware key attestation
+
+/** Fresh random challenge per phone per app session: an old/replayed chain can never match. */
+const attestChallengeBySerial = new Map<string, string>();
+function attestChallengeFor(serial: string): string {
+  let c = attestChallengeBySerial.get(serial);
+  if (!c) {
+    c = crypto.randomBytes(16).toString('hex');
+    attestChallengeBySerial.set(serial, c);
+  }
+  return c;
+}
+
+const attestationCache = new Map<string, HardwareAttestationResult>();
+
+/** Verifies the APK's attestation chain (memoised) and returns it for the report. */
+function resolveHardwareAttestation(
+  serial: string,
+  tele: CompanionApkTelemetry | null
+): HardwareAttestationResult | null {
+  if (!tele || !tele.attestationChain || tele.attestationChain.length === 0) return null;
+  const expected = attestChallengeFor(serial);
+  const key = `${serial}:${tele.attestationChain[0].slice(-64)}`;
+  const cached = attestationCache.get(key);
+  if (cached && (cached.revocationChecked || cached.status !== 'verified')) return cached;
+  prefetchRevocationList();
+  const res = verifyAttestationChain(tele.attestationChain, expected);
+  attestationCache.set(key, res);
+  return res;
+}
+
+function withAttestation(
+  report: DeviceInspectionReport,
+  att: HardwareAttestationResult | null
+): DeviceInspectionReport {
+  if (!att || report.security.hardwareAttestation === att) return report;
+  return { ...report, security: { ...report.security, hardwareAttestation: att } };
+}
+
 /** One stable report number per connected phone for the whole app session (PDF no. must not change). */
 const reportIdBySerial = new Map<string, string>();
 function stableReportId(adbSerial: string, serialNumber: string): string {
@@ -1060,6 +1102,7 @@ async function pollConnectedSamsungDeviceInternal(
     nowMs - cachedAtMs < 6000
   ) {
     const apkTelemetry = await pullLatestTelemetryFromDevice(adbSerial);
+    cachedReport = withAttestation(cachedReport, resolveHardwareAttestation(adbSerial, apkTelemetry));
     return {
       status: 'connected',
       adbSerial,
@@ -1371,6 +1414,7 @@ async function pollConnectedSamsungDeviceInternal(
         knoxGuardState,
         mdmOwnerDetected,
         vbmetaUnlocked,
+        hardwareAttestation: resolveHardwareAttestation(adbSerial, apkTelemetry),
       },
       battery: {
         healthPercent,
@@ -1429,7 +1473,7 @@ async function launchApkWithTab(serial: string, startTab: string): Promise<void>
     '-s',
     serial,
     'shell',
-    `input keyevent KEYCODE_WAKEUP; am start -W -n ${COMPANION_ACTIVITY} --es start_tab ${startTab} --es device_serial ${serial} --es session_token ${TELEMETRY_SESSION_TOKEN}`,
+    `input keyevent KEYCODE_WAKEUP; am start -W -n ${COMPANION_ACTIVITY} --es start_tab ${startTab} --es device_serial ${serial} --es session_token ${TELEMETRY_SESSION_TOKEN} --es attest_challenge ${attestChallengeFor(serial)}`,
   ]);
 }
 
@@ -1459,7 +1503,7 @@ export async function runForcedHardwareTest(
         '-s',
         serial,
         'shell',
-        `input keyevent KEYCODE_WAKEUP; am start -W -n ${COMPANION_ACTIVITY} --es start_tab dashboard --es device_serial ${serial} --es session_token ${TELEMETRY_SESSION_TOKEN}`,
+        `input keyevent KEYCODE_WAKEUP; am start -W -n ${COMPANION_ACTIVITY} --es start_tab dashboard --es device_serial ${serial} --es session_token ${TELEMETRY_SESSION_TOKEN} --es attest_challenge ${attestChallengeFor(serial)}`,
       ]);
       return {
         ok: true,
