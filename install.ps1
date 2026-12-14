@@ -198,22 +198,44 @@ if ($needBuild) {
             }
         }
 
-        $elInstallJs = Join-Path $AppDir 'node_modules\electron\install.js'
-        $elValidNow = $false
-        if (Test-Path $electronPathTxt) {
-            $relNow = (Get-Content $electronPathTxt -Raw).Trim()
-            if ($relNow -and (Test-Path (Join-Path $AppDir "node_modules\electron\dist\$relNow"))) {
-                $elValidNow = $true
+        $elDir = Join-Path $AppDir 'node_modules\electron'
+        $elDistDir = Join-Path $elDir 'dist'
+        $elExePath = Join-Path $elDistDir 'electron.exe'
+        $elInstallJs = Join-Path $elDir 'install.js'
+
+        if (-not (Test-Path $elExePath)) {
+            Write-Host '      Electron masaustu motoru indiriliyor (ilk sefer ~25 sn)...'
+            $env:ELECTRON_SKIP_BINARY_DOWNLOAD = $null
+            if (Test-Path $electronPathTxt) { Remove-Item -Force $electronPathTxt -ErrorAction SilentlyContinue }
+            if (Test-Path $elInstallJs) {
+                & node.exe $elInstallJs
             }
         }
-        if ((-not $elValidNow) -and (Test-Path $elInstallJs)) {
-            Write-Host '      Electron masaustu motoru indiriliyor (ilk sefer ~20 sn)...'
-            if (Test-Path $electronPathTxt) { Remove-Item -Force $electronPathTxt -ErrorAction SilentlyContinue }
-            & node.exe $elInstallJs
-            if ($LASTEXITCODE -ne 0) {
-                Write-Host '      HATA: Electron indirilemedi. Internet baglantinizi kontrol edip tekrar deneyin.' -ForegroundColor Red
-                return
-            }
+
+        # Bulletproof fallback: if Node 26 / @electron/get skipped or failed to download electron.exe,
+        # download the official Electron Windows release ZIP directly from GitHub!
+        if (-not (Test-Path $elExePath)) {
+            Write-Host '      Resmi Electron Windows paketi dogrudan indiriliyor (~110 MB)...' -ForegroundColor Yellow
+            $elPkgJson = Get-Content (Join-Path $elDir 'package.json') -Raw | ConvertFrom-Json
+            $elVer = $elPkgJson.version
+            $elArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'x64' }
+            $elZipUrl = "https://github.com/electron/electron/releases/download/v$elVer/electron-v$elVer-win32-$elArch.zip"
+            $elTmpZip = Join-Path $SamCheckHome "electron-v$elVer-win32-$elArch.zip"
+
+            Invoke-WebRequest -Uri $elZipUrl -OutFile $elTmpZip -UseBasicParsing
+            if (Test-Path $elDistDir) { Remove-Item -Recurse -Force $elDistDir -ErrorAction SilentlyContinue }
+            New-Item -ItemType Directory -Force -Path $elDistDir | Out-Null
+            Expand-Archive -Path $elTmpZip -DestinationPath $elDistDir -Force
+            Remove-Item -Force $elTmpZip -ErrorAction SilentlyContinue
+            [System.IO.File]::WriteAllText($electronPathTxt, 'electron.exe')
+        }
+
+        if (-not (Test-Path $elExePath)) {
+            Write-Host '      HATA: electron.exe kurulamadi. Internet baglantinizi kontrol edip tekrar deneyin.' -ForegroundColor Red
+            return
+        }
+        if (-not (Test-Path $electronPathTxt)) {
+            [System.IO.File]::WriteAllText($electronPathTxt, 'electron.exe')
         }
 
         & npm.cmd run build

@@ -69,7 +69,13 @@ function ensurePostinstallBinaries() {
     } catch {
       // ignore
     }
-    execFileSync(process.execPath, [electronInstallJs], { cwd: electronDir, stdio: 'inherit' });
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.ELECTRON_SKIP_BINARY_DOWNLOAD;
+    execFileSync(process.execPath, [electronInstallJs], {
+      cwd: electronDir,
+      env: cleanEnv,
+      stdio: 'inherit',
+    });
   }
 }
 
