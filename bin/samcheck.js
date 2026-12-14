@@ -13,7 +13,8 @@ const adbServiceJs = path.join(rootDir, 'dist-electron', 'electron', 'adbService
 function ensureBuilt() {
   if (!fs.existsSync(distIndex) || !fs.existsSync(mainJs)) {
     console.log('[SamCheck] İlk çalıştırma derlemesi yapılıyor...');
-    execSync('npm run build', { cwd: rootDir, stdio: 'inherit' });
+    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    execSync(`${npmCmd} run build`, { cwd: rootDir, stdio: 'inherit' });
   }
 }
 

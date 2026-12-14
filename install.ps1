@@ -1,4 +1,3 @@
-﻿#Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 
 $RepoUrl = 'https://github.com/selahaddi/SamCheck.git'
@@ -11,42 +10,41 @@ $PtDir = Join-Path $SamCheckHome 'platform-tools'
 $BinDir = Join-Path $SamCheckHome 'bin'
 
 Write-Host '========================================================' -ForegroundColor Cyan
-Write-Host '  SamCheck — Windows Sıfırdan Otomatik Kurulum' -ForegroundColor Cyan
+Write-Host '  SamCheck - Windows Sifirdan Otomatik Kurulum' -ForegroundColor Cyan
 Write-Host '========================================================' -ForegroundColor Cyan
 Write-Host 'Git, Node.js, npm ve Google ADB otomatik kontrol edilip'
-Write-Host 'eksik olanlar kendiliğinden kurulacaktır.'
+Write-Host 'eksik olanlar kendiliginden kurulacaktir.'
 Write-Host ''
 
 New-Item -ItemType Directory -Force -Path $SamCheckHome, $BinDir | Out-Null
 
-# Prepend portable directories to current session PATH
 if (Test-Path $NodeDir) { $env:Path = "$NodeDir;$env:Path" }
 if (Test-Path $PtDir) { $env:Path = "$PtDir;$env:Path" }
 
-# 1. Ensure Git (winget if available; falls back to direct ZIP if unavailable)
+# 1. Ensure Git
 Write-Host '[1/5] Git kontrol ediliyor...' -ForegroundColor Yellow
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
     if (Get-Command winget -ErrorAction SilentlyContinue) {
-        Write-Host '      Git bulunamadı, winget ile kuruluyor...'
+        Write-Host '      Git bulunamadi, winget ile kuruluyor...'
         winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements --silent | Out-Null
         $gitBin = 'C:\Program Files\Git\cmd'
         if (Test-Path $gitBin) { $env:Path = "$gitBin;$env:Path" }
     } else {
-        Write-Host '      Git yok — SamCheck doğrudan ZIP arşivi olarak indirilecek.'
+        Write-Host '      Git yok - SamCheck dogrudan ZIP arsivi olarak indirilecek.'
     }
 } else {
     Write-Host '      Git zaten kurulu.' -ForegroundColor Green
 }
 
-# 2. Ensure Node.js >= 18 & npm (portable official Node 20 LTS — zero admin prompt needed)
+# 2. Ensure Node.js >= 18 & npm.cmd (never uses npm.ps1 so ExecutionPolicy never blocks!)
 Write-Host '[2/5] Node.js ve npm kontrol ediliyor...' -ForegroundColor Yellow
 $needNode = $true
-if ((Get-Command node -ErrorAction SilentlyContinue) -and (Get-Command npm -ErrorAction SilentlyContinue)) {
-    $nodeVerRaw = (& node -v).TrimStart('v')
+if ((Get-Command node.exe -ErrorAction SilentlyContinue) -and (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
+    $nodeVerRaw = (& node.exe -v).TrimStart('v')
     $nodeMajor = [int]($nodeVerRaw.Split('.')[0])
     if ($nodeMajor -ge 18) {
         $needNode = $false
-        Write-Host "      Node.js v$nodeVerRaw ve npm hazır." -ForegroundColor Green
+        Write-Host "      Node.js v$nodeVerRaw ve npm.cmd hazir." -ForegroundColor Green
     }
 }
 
@@ -66,12 +64,12 @@ if ($needNode) {
     Move-Item -Path $innerNode.FullName -Destination $NodeDir
     Remove-Item -Recurse -Force $extractTmp, $tmpNodeZip
     $env:Path = "$NodeDir;$env:Path"
-    Write-Host "      Node.js $(& node -v) ve npm kuruldu." -ForegroundColor Green
+    Write-Host "      Node.js $(& node.exe -v) ve npm.cmd kuruldu." -ForegroundColor Green
 }
 
 # 3. Ensure Google Official ADB (platform-tools-latest-windows.zip)
 Write-Host '[3/5] Android ADB (platform-tools) kontrol ediliyor...' -ForegroundColor Yellow
-if (-not (Get-Command adb -ErrorAction SilentlyContinue)) {
+if (-not (Get-Command adb.exe -ErrorAction SilentlyContinue)) {
     $ptUrl = 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip'
     $tmpPtZip = Join-Path $SamCheckHome 'platform-tools.zip'
     Write-Host '      Google Resmi Android ADB indiriliyor...'
@@ -85,20 +83,23 @@ if (-not (Get-Command adb -ErrorAction SilentlyContinue)) {
     Write-Host '      ADB zaten kurulu.' -ForegroundColor Green
 }
 
-# 4. Download / Update SamCheck & Build
-Write-Host '[4/5] SamCheck indiriliyor ve hazırlanıyor...' -ForegroundColor Yellow
+# 4. Download / Update SamCheck & Build using npm.cmd (bypasses Restricted ExecutionPolicy)
+Write-Host '[4/5] SamCheck indiriliyor ve hazirlaniyor...' -ForegroundColor Yellow
 $needBuild = $false
-if (Get-Command git -ErrorAction SilentlyContinue) {
+if (Get-Command git.exe -ErrorAction SilentlyContinue) {
     if (-not (Test-Path (Join-Path $AppDir '.git'))) {
         if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
-        & git clone --depth 1 $RepoUrl $AppDir
+        & git.exe clone --depth 1 $RepoUrl $AppDir
         $needBuild = $true
     } else {
         Push-Location $AppDir
-        $oldRev = (& git rev-parse HEAD)
-        & git pull --ff-only origin main 2>$null | Out-Null
-        $newRev = (& git rev-parse HEAD)
-        Pop-Location
+        try {
+            $oldRev = (& git.exe rev-parse HEAD)
+            & git.exe pull --ff-only origin main 2>$null | Out-Null
+            $newRev = (& git.exe rev-parse HEAD)
+        } finally {
+            Pop-Location
+        }
         if (($oldRev -ne $newRev) -or (-not (Test-Path (Join-Path $AppDir 'node_modules'))) -or (-not (Test-Path (Join-Path $AppDir 'dist-electron\electron\main.js')))) {
             $needBuild = $true
         }
@@ -117,33 +118,36 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
 }
 
 if ($needBuild) {
-    Write-Host '      Bağımlılıklar kuruluyor ve uygulama derleniyor (ilk sefer ~40 sn)...'
+    Write-Host '      Bagimliliklar kuruluyor ve uygulama derleniyor (ilk sefer ~40 sn)...'
     Push-Location $AppDir
-    & npm install --no-audit --no-fund
-    & npm run build
-    Pop-Location
+    try {
+        & npm.cmd install --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw "npm.cmd install basarisiz (kod: $LASTEXITCODE)" }
+        & npm.cmd run build
+        if ($LASTEXITCODE -ne 0) { throw "npm.cmd run build basarisiz (kod: $LASTEXITCODE)" }
+    } finally {
+        Pop-Location
+    }
 } else {
-    Write-Host '      SamCheck zaten güncel.' -ForegroundColor Green
+    Write-Host '      SamCheck zaten guncel.' -ForegroundColor Green
 }
 
 # 5. Create permanent `samcheck` CLI wrapper, User PATH entry & Desktop Shortcut
-Write-Host '[5/5] Masaüstü kısayolu ve terminal komutu oluşturuluyor...' -ForegroundColor Yellow
+Write-Host '[5/5] Masaustu kisayolu ve terminal komutu olusturuluyor...' -ForegroundColor Yellow
 $cmdPath = Join-Path $BinDir 'samcheck.cmd'
 $cmdContent = @"
 @echo off
 set "PATH=$NodeDir;$PtDir;%PATH%"
-node "$AppDir\bin\samcheck.js" %*
+node.exe "$AppDir\bin\samcheck.js" %*
 "@
 Set-Content -Path $cmdPath -Value $cmdContent -Encoding ASCII
 
-# Add BinDir to User PATH if not already present
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if ($null -eq $userPath) { $userPath = '' }
 if ($userPath -notlike "*$BinDir*") {
     [Environment]::SetEnvironmentVariable('Path', "$BinDir;$userPath", 'User')
 }
 
-# Create Desktop Shortcut (SamCheck.lnk)
 try {
     $desktop = [Environment]::GetFolderPath('Desktop')
     $shortcutPath = Join-Path $desktop 'SamCheck.lnk'
@@ -151,16 +155,16 @@ try {
     $sc = $ws.CreateShortcut($shortcutPath)
     $sc.TargetPath = $cmdPath
     $sc.WorkingDirectory = $AppDir
-    $sc.Description = 'SamCheck — Samsung İkinci El Cihaz Ekspertiz Uygulaması'
+    $sc.Description = 'SamCheck - Samsung Ikinci El Cihaz Ekspertiz Uygulamasi'
     $sc.Save()
-    Write-Host "      Masaüstü kısayolu oluşturuldu: $shortcutPath" -ForegroundColor Green
+    Write-Host "      Masaustu kisayolu olusturuldu: $shortcutPath" -ForegroundColor Green
 } catch {
     # Non-fatal
 }
 
 Write-Host ''
-Write-Host 'Kurulum tamamlandı! Bundan sonra Masaüstündeki SamCheck simgesine' -ForegroundColor Green
-Write-Host 'tıklayabilir veya terminalden doğrudan "samcheck" yazabilirsiniz.' -ForegroundColor Green
-Write-Host 'SamCheck şimdi başlatılıyor...' -ForegroundColor Cyan
+Write-Host 'Kurulum tamamlandi! Bundan sonra Masaustundeki SamCheck simgesine' -ForegroundColor Green
+Write-Host 'tiklayabilir veya terminalden dogrudan "samcheck" yazabilirsiniz.' -ForegroundColor Green
+Write-Host 'SamCheck simdi baslatiliyor...' -ForegroundColor Cyan
 
 & $cmdPath
