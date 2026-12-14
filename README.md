@@ -1,6 +1,6 @@
 # SamCheck — Samsung İkinci El Ekspertiz Uygulaması
 
-İkinci el Samsung telefon almak veya satmak isteyenlerin, cihazı USB kablosuyla bilgisayara bağlayıp saniyeler içinde **menşei (Türkiye / Yurtdışı)**, **yazılımsal müdahale (Knox 0x0 / 0x1, Bootloader, Root)**, **ekran orijinalliği (Hz, FOD EFS UID, dokunmatik çipi)**, **pil sağlığı ve şarj döngüsü** ile **8 adımlı canlı APK donanım testlerini** tek ekranda görebileceği masaüstü ekspertiz uygulaması.
+İkinci el Samsung telefon almak veya satmak isteyenlerin, cihazı USB kablosuyla bilgisayara bağlayıp saniyeler içinde **menşei (Türkiye / Yurtdışı)**, **yazılımsal müdahale (Knox 0x0 / 0x1, Bootloader, Root)**, **ekran orijinalliği (Hz, FOD EFS UID, dokunmatik çipi)**, **pil sağlığı ve şarj döngüsü** ile **tek tıkla otomatik APK donanım testlerini** ve **donanım imzalı (Google kök sertifikalı) bootloader doğrulamasını** tek ekranda görebileceği masaüstü ekspertiz uygulaması.
 
 ---
 
@@ -46,11 +46,16 @@ Güncelleme almak istediğinizde yukarıdaki tek satırlık komutu tekrar çalı
 2. **Kimlik ve Menşei (TR / Yurtdışı):** Seri numarasından üretim ay/yılını çözer; hem `CSC` kodundan (`TUR` vs `EUX`/`MID`/`XSG` vb.) hem de donanım model sonekinden (`U`, `N`, `0` vb.) Türkiye garantili / yurtdışı ayrımını yapar ve tek tıkla **e-Devlet IMEI Sorgulama** sayfasını açar.
 3. **Güvenlik ve Müdahale:** Knox sayacı (`0x0` / `0x1`), Bootloader kilidi, Root ve resmi yazılım kontrolü.
 4. **Ekran ve Donanım Orijinalliği:** Modelin fabrika yenileme hızıyla (`60`/`90`/`120 Hz`) takılı ekranı karşılaştırır, ekran altı parmak izi `Sensor UID` / `EFS UID` kalibrasyon eşleşmesini ve dokunmatik çip üreticisini (`MELFAS`, `SEC`, `STM` vb.) okur.
-5. **Yerel Android Yardımcı Test APK'sı (`com.samcheck.companion` v2.0):**
+5. **Yerel Android Yardımcı Test APK'sı (`com.samcheck.companion` v3.1.2):**
    - Tek tıkla USB üzerinden telefona kurulur (izinler otomatik tanımlanır) ve iş bitince tek tıkla telefondan silinir.
    - Çentik dahil %100 parlaklık Saf Siyah (LCD sızıntısı) / AMOLED Yanık testi, `*#0*#` çapraz (`X`) ızgara & 10 parmak dokunmatik, ekran altı yakınlık/ışık/jiroskop sensörleri, üst ahize vs ana hoparlör, canlı mikrofon `dB`, yan ses tuşları, titreşim, kamera `OIS`, arka fener ve barometre kasa vakum testi içerir.
    - Her test sonucu çift kanallı USB senkronizasyonuyla anında masaüstüne ve **Resmi A4 PDF Ekspertiz Raporu**na işlenir.
-6. **Örnek Cihaz (Demo) Modu:** Telefon bağlı değilken 4 hazır senaryo ile tüm arayüzü ve PDF çıktısını inceleme.
+6. **Tek Tıkla Otomatik Ekspertiz:** APK'yı kurar; kamera, titreşim, hoparlör↔mikrofon, RAM, depolama ve pil yük testini kendisi yapar. Pil adımında telefon ne zaman kabloyu **ÇIKARMANIZ** ve ne zaman **TEKRAR TAKMANIZ** gerektiğini yazıyla ve titreşimle söyler.
+7. **Gizlenmiş Root'a Karşı Donanım İmzası:** Telefonun güvenli donanımı bootloader kilidini Google kök sertifikasına bağlı imzayla kanıtlar; sistem "kilitli" derken donanım "açık" diyorsa gizlenmiş müdahale olarak raporlanır.
+8. **Hesap Kilidi, Şebeke ve Bağlantı:** Google/Samsung hesabı (FRP kilidi riski), SIM/şebeke, Wi-Fi anteni (2.4/5 GHz tarama), Bluetooth ve şarj soketi otomatik kontrol edilir; şüpheli/gizleme uygulamaları taranır.
+9. **e-Devlet IMEI Otomasyonu:** IMEI alanı otomatik doldurulur; doğrulama kodunu girip sorguladığınızda sonuç okunur ve BTK durumu önerilir.
+10. **Otomatik Kayıt ve Bütünlük:** Tüm kontroller bitince muayene dosyaya kendiliğinden kaydedilir; PDF'in yanına veri kopyası (.json) ve değiştirilmediğini kanıtlayan SHA-256 dosyası yazılır. "Muayeneyi Bitir" telefondan SamCheck izlerini temizler.
+11. **Örnek Cihaz (Demo) Modu:** Telefon bağlı değilken 4 hazır senaryo ile tüm arayüzü ve PDF çıktısını inceleme.
 
 ## Geliştirme Komutları
 

@@ -633,7 +633,7 @@ export const App: React.FC = () => {
               <span className="brand-name">
                 SamCheck <em className="pro-badge">PRO</em>
               </span>
-              <span className="brand-tagline">Samsung Ekspertiz v3.1</span>
+              <span className="brand-tagline">Samsung Ekspertiz v3.2</span>
             </div>
           </div>
 
