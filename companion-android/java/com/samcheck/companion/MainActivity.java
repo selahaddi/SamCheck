@@ -284,6 +284,12 @@ public class MainActivity extends Activity implements SensorEventListener {
     private LinearLayout card0Stress, card1Amoled, card2Touch, card3Sensors, card4Audio,
             card5Mic, card6KeysVib, card7Camera, card8BodySeal;
 
+    // Cards the phone verified by itself are folded away (same rule as the desktop checklist)
+    private LinearLayout cardAutoSummary;
+    private TextView tvAutoSummary;
+    private Button btnToggleAutoCards;
+    private boolean showAutoCards = false;
+
     private TextView tvStressStatus, tvAmoledStatus, tvTouchStatus, tvSensorsStatus, tvAudioStatus,
             tvMicStatus, tvKeysVibStatus, tvCameraStatus, tvBodySealStatus;
     private ProgressBar stressProgressBar, micProgressBar;
@@ -1210,7 +1216,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         card.addView(tvTitle);
 
         TextView tvGuide = new TextView(this);
-        tvGuide.setText("Ne Yapmalısınız? " + guideText);
+        tvGuide.setText(guideText);
         tvGuide.setTextColor(Color.parseColor("#CBD5E1"));
         tvGuide.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
         tvGuide.setBackground(roundedBox("#0D1422", "#1E293B", 8));
@@ -1245,7 +1251,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         lp1.rightMargin = dp(6);
-        Button btnPass = styledButton("Sağlam (PC'ye Gönder) ✅", "#15803D");
+        Button btnPass = styledButton("Sağlam ✅", "#15803D");
         btnPass.setLayoutParams(lp1);
         btnPass.setOnClickListener(v -> {
             onPass.run();
@@ -1255,7 +1261,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        Button btnFail = styledButton("Kusurlu / Bozuk ❌", "#B91C1C");
+        Button btnFail = styledButton("Kusurlu ❌", "#B91C1C");
         btnFail.setLayoutParams(lp2);
         btnFail.setOnClickListener(v -> {
             onFail.run();
@@ -1278,7 +1284,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         // Header
         TextView headerTitle = new TextView(this);
-        headerTitle.setText("SamCheck Donanım Ekspertizi (8 Test)");
+        headerTitle.setText("SamCheck Telefon Kontrolü");
         headerTitle.setTextColor(Color.WHITE);
         headerTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f);
         headerTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1298,8 +1304,8 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         // 0. Automatic Full Stress & Hardware Self-Test Card (v3.0)
         card0Stress = createCard(
-                "0. Otomatik Tam Tarama & Sınır Zorlama Stres Testi (20 sn)",
-                "Tek dokunuşla kamera donanımını, titreşim↔ivmeölçeri, hoparlör↔mikrofon akustik döngüsünü, 16 MB RAM ve 32 MB UFS NAND hızını, ardından 10 saniyelik tam CPU + %100 parlaklık + flaş yüküyle pil voltaj çökmesini otomatik ölçer.");
+                "Otomatik test (yaklaşık 3 dakika)",
+                "Telefon kendi kendini ölçer: kameralar, fener, titreşim, hoparlör, ahize, mikrofonlar, sensörler, hafıza, depolama ve pil. Bir şey istediğinde (tuşa basmak, kabloyu çıkarmak gibi) titrer ve ekranda yazar; sadece onu yapın. Otomatik doğrulanan maddeler aşağıdaki listeden kendiliğinden kalkar.");
         card0Stress.setBackground(roundedBox("#101D33", "#0284C7", 14));
         tvStressStatus = createStatusLine();
         card0Stress.addView(tvStressStatus);
@@ -1311,10 +1317,34 @@ public class MainActivity extends Activity implements SensorEventListener {
         spbLp.bottomMargin = dp(8);
         stressProgressBar.setLayoutParams(spbLp);
         card0Stress.addView(stressProgressBar);
-        Button btnAutoStress = styledButton("OTOMATİK STRES & TAM TARAMA BAŞLAT", "#0284C7");
+        Button btnAutoStress = styledButton("OTOMATİK TESTİ BAŞLAT", "#0284C7");
         btnAutoStress.setOnClickListener(v -> runAutoFullStressSuite());
         card0Stress.addView(btnAutoStress);
         container.addView(card0Stress);
+
+        // Summary of what the phone already verified by itself
+        cardAutoSummary = createCard(
+                "Telefonun kendisinin doğruladıkları",
+                "Bu maddelere bakmanıza gerek yok. Yine de bir sorun fark ederseniz 'Göster'e basıp ilgili maddede Kusurlu seçebilirsiniz.");
+        cardAutoSummary.setBackground(roundedBox("#10241D", "#22C55E", 14));
+        tvAutoSummary = createStatusLine();
+        cardAutoSummary.addView(tvAutoSummary);
+        btnToggleAutoCards = styledButton("Göster", "#1E293B");
+        btnToggleAutoCards.setOnClickListener(v -> {
+            showAutoCards = !showAutoCards;
+            refreshDashboardLabels();
+        });
+        cardAutoSummary.addView(btnToggleAutoCards);
+        cardAutoSummary.setVisibility(View.GONE);
+        container.addView(cardAutoSummary);
+
+        TextView manualHeader = new TextView(this);
+        manualHeader.setText("Sizin bakmanız gerekenler");
+        manualHeader.setTextColor(Color.WHITE);
+        manualHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        manualHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        manualHeader.setPadding(0, dp(6), 0, dp(8));
+        container.addView(manualHeader);
 
         LinearLayout.LayoutParams halfLeft = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -1324,7 +1354,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         // 1. AMOLED & Screen Originality
         card1Amoled = createCard(
-                "1. Ekran Orijinalliği: Saf Siyah & AMOLED Yanık",
+                "Ekran: leke, yanık, ışık sızması",
                 "Testi açın: Ekran çentik dahil %100 parlaklıkla tam ekran olur. Saf Siyah ekranda kenarlardan gri ışık sızıyorsa YAN SANAYİ LCD'dir. Dokunarak Beyaz (saat/klavye yanığı), Koyu Gri (leke) ve RGB renkleri gezip sonucu onaylayın.");
         tvAmoledStatus = createStatusLine();
         card1Amoled.addView(tvAmoledStatus);
@@ -1338,7 +1368,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         // 2. Touch Grid & 10-Finger Multitouch
         card2Touch = createCard(
-                "2. 10 Parmak & *#0*# Çerçeve + Çapraz (X) Dokunmatik",
+                "Dokunmatik ekran",
                 "Testi açın: Parmağınızla ekranın 4 dış kenarını ve ortadaki X çaprazındaki TÜM kutuları boyayın. Ardından iki elinizle ekrana aynı anda 5–10 parmak koyun (yan sanayi ekranlar genelde 2–5 parmakta tıkanır).");
         tvTouchStatus = createStatusLine();
         card2Touch.addView(tvTouchStatus);
@@ -1352,7 +1382,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         // 3. Proximity, Light & Motion Sensors
         card3Sensors = createCard(
-                "3. Ekran Altı Yakınlık, Işık ve Hareket Sensörleri",
+                "Yakınlık, ışık ve hareket sensörleri",
                 "1) Telefonu elinizde dik tutup (kulağa götürür gibi) avucunuzu üst ahizeye 1 sn yaklaştırıp çekin (A/M serisindeki sanal yakınlık sensörü için dik tutmak önemlidir). 2) Işığı elinizle kapatıp açın. 3) Telefonu sağa-sola hafifçe sallayın.");
         tvSensorsStatus = createStatusLine();
         card3Sensors.addView(tvSensorsStatus);
@@ -1366,7 +1396,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         // 4. Top Earpiece vs Loudspeaker
         card4Audio = createCard(
-                "4. Üst Konuşma Ahizesi ve Ana Hoparlör",
+                "Üst ahize ve ana hoparlör",
                 "Önce 'Üst Ahizeyi Çaldır'a basıp kulağınızı telefonun üst ahizesine dayayın; ardından 'Ana Hoparlörü Çaldır'a basıp sesin cızırtısız ve net çıktığını doğrulayıp aşağıdan işaretleyin.");
         tvAudioStatus = createStatusLine();
         card4Audio.addView(tvAudioStatus);
@@ -1388,7 +1418,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         // 5. Microphone Live dB Test
         card5Mic = createCard(
-                "5. Mikrofon Canlı Ses Kayıt (dB) Testi",
+                "Mikrofon",
                 "'Mikrofonu Dinle' butonuna dokunun ve 3 saniye boyunca telefonun alt mikrofonuna konuşun veya hafifçe üfleyin. Ses seviyesi çubuğu yükselince otomatik onaylanır.");
         tvMicStatus = createStatusLine();
         card5Mic.addView(tvMicStatus);
@@ -1410,7 +1440,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         // 6. Physical Volume Buttons & Vibration
         card6KeysVib = createCard(
-                "6. Fiziksel Yan Tuşlar (Ses + / Ses -) ve Titreşim",
+                "Ses tuşları (+ / −) ve titreşim",
                 "1) Telefonun yanındaki Ses Açma (+) ve Ses Kısma (-) tuşlarına birer kez basın (aşağıda yeşil olacak). 2) 'Titreşimi Test Et'e basıp motorun cızırtısız titrediğini hissedin.");
         tvKeysVibStatus = createStatusLine();
         card6KeysVib.addView(tvKeysVibStatus);
@@ -1424,7 +1454,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         // 7. Camera, OIS, Torch & *#06# IMEI
         card7Camera = createCard(
-                "7. Arka Fener (Flaş), Kameralar (OIS) ve *#06# IMEI",
+                "Kameralar, fener ve IMEI",
                 "1) 'Feneri Aç/Kapat' ile arka flaşı kontrol edin. 2) 'Kamerayı Aç' ile ön/arka kameralarda netleme ve geniş açı geçişine bakıp geri dönün. 3) '*#06#' ile ekrandaki IMEI'nin kasayla eşleştiğini doğrulayın.");
         tvCameraStatus = createStatusLine();
         card7Camera.addView(tvCameraStatus);
@@ -1455,7 +1485,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         // 8. Body, Bottom Chin & Barometer Vacuum Seal
         card8BodySeal = createCard(
-                "8. Alt Çerçeve (Çene), Kasa ve Hava Sızdırmazlık (Vakum)",
+                "Kasa, alt çerçeve ve sızdırmazlık",
                 hasBarometer
                         ? "1) Ekranın en alt siyah çerçevesinin kalınlığına ve kasa açıklığına bakın. 2) 'Basıncı Sıfırla'ya basıp ekran ve arka kapağı iki parmağınızla hafifçe sıkın (+0.65 hPa artıyorsa su contası sağlamdır!)."
                         : "1) Ekranın en altındaki siyah çene çerçevesi normalden kalın mı (yan sanayi işareti)? 2) Ön kamera merceğinde toz, arka kapakta şişme veya şarj soketinde bolluk var mı bakıp sonucu işaretleyin.");
@@ -1482,7 +1512,40 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private String badge(Boolean v) {
         if (v == null) return "Bekleniyor ⏳";
-        return v ? "SAĞLAM ✅ (PC'ye İletildi)" : "KUSURLU ❌ (PC'ye İletildi)";
+        return v ? "SAĞLAM ✅" : "KUSURLU ❌";
+    }
+
+    private static final String[] CARD_NAMES = {
+            "Ekran", "Dokunmatik", "Sensörler", "Ahize ve hoparlör",
+            "Mikrofon", "Ses tuşları ve titreşim", "Kameralar ve fener", "Kasa sızdırmazlığı"
+    };
+
+    /**
+     * True when the phone's own measurements show the item works, so no Sağlam/Kusurlu tap is
+     * needed. Keep in sync with automaticEvidence() in src/shared/apkVerdicts.ts.
+     */
+    private boolean autoEvidence(int idx) {
+        switch (idx) {
+            case 1: return touchGridCompleted && maxTouchPoints >= 5;
+            case 2: return proximityPassed && (lightPassed || gyroPassed);
+            case 3: return Boolean.TRUE.equals(acousticLoopbackPassed) && Boolean.TRUE.equals(earpieceAutoPassed);
+            case 4: return (Boolean.TRUE.equals(acousticLoopbackPassed) && !Boolean.FALSE.equals(topMicAutoPassed))
+                    || micAutoPassed;
+            case 5: return volumeUpPressed && volumeDownPressed
+                    && (Boolean.TRUE.equals(vibrationAutoVerified) || vibrationTriggered);
+            case 6: return Boolean.TRUE.equals(cameraLiveOpenPassed) && Boolean.TRUE.equals(torchAutoVerified);
+            case 7: return barometerSealAutoPassed;
+            default: return false; // screen burn-in / light bleed needs human eyes
+        }
+    }
+
+    /** Verified automatically and not overruled by a "Kusurlu" tap. */
+    private boolean autoDone(int idx, Boolean verdict) {
+        return !Boolean.FALSE.equals(verdict) && autoEvidence(idx);
+    }
+
+    private String autoBadge(boolean auto, Boolean v) {
+        return auto ? "OTOMATİK DOĞRULANDI ✅" : badge(v);
     }
 
     private void highlightCard(LinearLayout card, Boolean verdict) {
@@ -1499,17 +1562,43 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void refreshDashboardLabels() {
         if (tvAmoledStatus == null) return;
 
-        int completedCount = 0;
         Boolean[] all = {
                 amoledVerdict, touchVerdict, sensorsVerdict, audioVerdict,
                 micVerdict, keysVibVerdict, cameraTorchVerdict, bodySealVerdict
         };
-        for (Boolean b : all) if (b != null) completedCount++;
+        LinearLayout[] cards = {
+                card1Amoled, card2Touch, card3Sensors, card4Audio,
+                card5Mic, card6KeysVib, card7Camera, card8BodySeal
+        };
+        boolean[] auto = new boolean[8];
+        int autoCount = 0, manualCount = 0, manualDone = 0;
+        StringBuilder autoNames = new StringBuilder();
+        for (int i = 0; i < 8; i++) {
+            auto[i] = autoDone(i, all[i]);
+            if (auto[i]) {
+                autoCount++;
+                autoNames.append("• ").append(CARD_NAMES[i]).append('\n');
+            } else {
+                manualCount++;
+                if (all[i] != null) manualDone++;
+            }
+            if (cards[i] != null) {
+                cards[i].setVisibility(auto[i] && !showAutoCards ? View.GONE : View.VISIBLE);
+            }
+        }
+        if (cardAutoSummary != null) {
+            cardAutoSummary.setVisibility(autoCount > 0 ? View.VISIBLE : View.GONE);
+            tvAutoSummary.setText(autoNames.toString().trim());
+            btnToggleAutoCards.setText(showAutoCards ? "Gizle" : "Göster (" + autoCount + ")");
+        }
 
         tvSyncStatus.setText(lastHttpSyncOk
                 ? "Bilgisayara USB Canlı Geri Bildirim: AKTİF ✅ (" + lastSyncTimeStr + ")"
                 : "USB Dosya + Tünel Geri Bildirimi Hazır (" + lastSyncTimeStr + ")");
-        tvProgressOverall.setText("Tamamlanan Test: " + completedCount + " / 8  •  Her sonuç anında bilgisayara işlenir");
+        tvProgressOverall.setText(manualDone >= manualCount
+                ? "Otomatik doğrulanan: " + autoCount + "  •  Bakmanız gerekenler bitti ✅"
+                : "Otomatik doğrulanan: " + autoCount + "  •  Bakmanız gereken: "
+                        + (manualCount - manualDone) + " madde  •  Sonuçlar bilgisayara anında gider");
 
         if (tvStressStatus != null) {
             if (autoStressRunning) {
@@ -1520,15 +1609,17 @@ public class MainActivity extends Activity implements SensorEventListener {
                 card0Stress.setBackground(roundedBox("#101D33", "#38BDF8", 14));
             } else if (autoStressCompleted) {
                 tvStressStatus.setText(String.format(Locale.US,
-                        "TAMAMLANDI ✅  •  CPU Skor: %d (Kısma %%%d)\n• Voltaj Çökmesi: Δ%d mV (%d→%d mV) • Isı: +%.1f °C (Tepe %.1f °C)\n• UFS: %.0f Yaz / %.0f Oku MB/s (%s) • RAM: %.0f MB/s (%s)\n• Kamera: %s • Titreşim: %s • Akustik: %s",
-                        cpuStressScore, cpuThrottlePercent,
-                        stressVoltSagMv, stressStartVoltMv, stressMinVoltMv,
-                        stressTempDeltaC, stressPeakTempC,
-                        storageWriteMbps, storageReadMbps, integrityLabel(storageIntegrityOk),
-                        ramBandwidthMbps, integrityLabel(ramIntegrityOk),
+                        "TAMAMLANDI ✅\n• Kameralar: %s  • Fener: %s  • Titreşim: %s\n• Hoparlör: %s  • Üst ahize: %s  • Üst mikrofon: %s\n• Ses tuşları: %s\n• Hafıza: %s  • Depolama: %s\n• Pil: %s\nAyrıntı: CPU %d (kısma %%%d) • Isı +%.1f °C • Depolama %.0f/%.0f MB/s • RAM %.0f MB/s",
                         Boolean.TRUE.equals(cameraLiveOpenPassed) ? "✅ (" + cameraLiveOpenedCount + ")" : "❌",
-                        Boolean.TRUE.equals(vibrationAutoVerified) ? "✅" : "⚠️",
-                        Boolean.TRUE.equals(acousticLoopbackPassed) ? "✅" : "⚠️"));
+                        okMark(torchAutoVerified), okMark(vibrationAutoVerified),
+                        okMark(acousticLoopbackPassed), okMark(earpieceAutoPassed), okMark(topMicAutoPassed),
+                        volumeUpPressed && volumeDownPressed ? "✅"
+                                : (guidedStageDone ? "algılanmadı ⚠️ (tuşlar bozuk olabilir)" : "—"),
+                        integrityLabel(ramIntegrityOk), integrityLabel(storageIntegrityOk),
+                        stressVoltSagMv > 0 ? "voltaj düşüşü " + stressVoltSagMv + " mV" + (stressVoltSagMv >= 280 ? " ❌" : stressVoltSagMv >= 200 ? " ⚠️" : " ✅")
+                                : "ölçülemedi",
+                        cpuStressScore, cpuThrottlePercent, stressTempDeltaC,
+                        storageWriteMbps, storageReadMbps, ramBandwidthMbps));
                 stressProgressBar.setProgress(100);
                 boolean anyStressCrit = Boolean.FALSE.equals(storageIntegrityOk)
                         || Boolean.FALSE.equals(ramIntegrityOk)
@@ -1539,10 +1630,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                         : roundedBox("#10241D", "#22C55E", 14));
             } else {
                 tvStressStatus.setText(String.format(Locale.US,
-                        "Hazır: %s (%d Çekirdek, %d MB RAM, %s)\n• Ekran Modları: %s • Biyometrik: %s",
-                        socModel, cpuCores, totalRamMb, gpuRenderer.isEmpty() ? "GPU" : gpuRenderer,
-                        maxSupportedModeHz > 0 ? maxSupportedModeHz + " Hz" : "-",
-                        biometricHwStatus));
+                        "Hazır. Başlatmak için aşağıdaki düğmeye basın.\nCihaz: %s • %d çekirdek • %.1f GB RAM • Ekran en fazla %s",
+                        socModel, cpuCores, totalRamMb / 1024.0,
+                        maxSupportedModeHz > 0 ? maxSupportedModeHz + " Hz" : "-"));
                 stressProgressBar.setProgress(0);
                 card0Stress.setBackground(roundedBox("#101D33", "#0284C7", 14));
             }
@@ -1556,65 +1646,65 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         tvTouchStatus.setText(String.format(Locale.US,
                 "Sonuç: %s\nAlgılanan Çoklu Dokunuş: %d Parmak • X-Izgara: %%%d • 5+ Parmak Sürücüsü: %s",
-                badge(touchVerdict), maxTouchPoints, touchGridPercent,
+                autoBadge(auto[1], touchVerdict), maxTouchPoints, touchGridPercent,
                 hasJazzhandMultitouch ? "Var ✅" : "Kısıtlı"));
-        highlightCard(card2Touch, touchVerdict);
+        highlightCard(card2Touch, auto[1] ? Boolean.TRUE : touchVerdict);
 
         tvSensorsStatus.setText(String.format(Locale.US,
                 "Sonuç: %s\n• Yakınlık: %s (%.1f cm)  • Işık: %s (%.0f lx)\n• Jiroskop: %s  • İvmeölçer: %s",
-                badge(sensorsVerdict),
+                autoBadge(auto[2], sensorsVerdict),
                 !hasProximity ? "Yok" : (proximityPassed ? "SAĞLAM ✅" : "El yaklaştırın"),
                 Math.max(0f, currentProximityCm),
                 !hasLight ? "Yok" : (lightPassed ? "SAĞLAM ✅" : "Işık değiştirin"),
                 Math.max(0f, currentLux),
                 !hasGyro ? "Yok" : (gyroPassed ? "SAĞLAM ✅" : "Sallayın"),
                 !hasAccel ? "Yok" : (accelPassed ? "SAĞLAM ✅" : "Sallayın")));
-        highlightCard(card3Sensors, sensorsVerdict);
+        highlightCard(card3Sensors, auto[2] ? Boolean.TRUE : sensorsVerdict);
 
         tvAudioStatus.setText(String.format(Locale.US,
                 "Sonuç: %s\n• Üst Ahize: %s  • Ana Hoparlör: %s",
-                badge(audioVerdict),
+                autoBadge(auto[3], audioVerdict),
                 earpiecePlayed ? "Çalındı ✅" : "Henüz çalınmadı",
                 speakerPlayed ? "Çalındı ✅" : "Henüz çalınmadı"));
-        highlightCard(card4Audio, audioVerdict);
+        highlightCard(card4Audio, auto[3] ? Boolean.TRUE : audioVerdict);
 
         tvMicStatus.setText(String.format(Locale.US,
                 "Sonuç: %s\n• Durum: %s • Tepe Seviye: %.1f dB",
-                badge(micVerdict),
+                autoBadge(auto[4], micVerdict),
                 !micPermissionError.isEmpty()
                         ? micPermissionError
                         : (micTesting ? "DİNLENİYOR... Şimdi konuşun!" : (micAutoPassed ? "Ses Algılandı ✅" : "Bekleniyor")),
                 maxMicDb));
         micProgressBar.setProgress(Math.min(95, (int) Math.round(micTesting ? currentMicDb : maxMicDb)));
-        highlightCard(card5Mic, micVerdict);
+        highlightCard(card5Mic, auto[4] ? Boolean.TRUE : micVerdict);
 
         tvKeysVibStatus.setText(String.format(Locale.US,
                 "Sonuç: %s\n• [Ses + %s]   [Ses - %s]   [Titreşim %s]",
-                badge(keysVibVerdict),
+                autoBadge(auto[5], keysVibVerdict),
                 volumeUpPressed ? "✅" : "⏳",
                 volumeDownPressed ? "✅" : "⏳",
                 vibrationTriggered ? "✅" : "⏳"));
-        highlightCard(card6KeysVib, keysVibVerdict);
+        highlightCard(card6KeysVib, auto[5] ? Boolean.TRUE : keysVibVerdict);
 
         tvCameraStatus.setText(String.format(Locale.US,
                 "Sonuç: %s\n• Kamera Sayısı: %d • Donanımsal OIS: %s • Fener: %s",
-                badge(cameraTorchVerdict),
+                autoBadge(auto[6], cameraTorchVerdict),
                 cameraModuleCount,
                 hasHardwareOis ? "Var ✅" : "Yok/Dijital",
                 torchActive ? "AÇIK 🔦" : (torchTested ? "Denendi ✅" : "Kapalı")));
-        highlightCard(card7Camera, cameraTorchVerdict);
+        highlightCard(card7Camera, auto[6] ? Boolean.TRUE : cameraTorchVerdict);
 
         if (hasBarometer) {
             tvBodySealStatus.setText(String.format(Locale.US,
                     "Sonuç: %s\n• Barometre: %.2f hPa • Sıkıştırma Farkı: +%.2f hPa %s",
-                    badge(bodySealVerdict), currentHpa, maxDeltaHpa,
+                    autoBadge(auto[7], bodySealVerdict), currentHpa, maxDeltaHpa,
                     barometerSealAutoPassed ? "(Conta Sağlam ✅)" : "(Kasayı sıkın)"));
         } else {
             tvBodySealStatus.setText(String.format(Locale.US,
                     "Sonuç: %s\n• Bu modelde donanımsal barometre yok; kasa ve alt çerçeveyi gözle onaylayın.",
                     badge(bodySealVerdict)));
         }
-        highlightCard(card8BodySeal, bodySealVerdict);
+        highlightCard(card8BodySeal, auto[7] ? Boolean.TRUE : bodySealVerdict);
     }
 
     /**
@@ -2193,6 +2283,11 @@ public class MainActivity extends Activity implements SensorEventListener {
                     "6/7 • Ekranı ve arka kapağı iki parmakla 2-3 sn hafifçe SIKIN (%d sn)");
         }
         guidedStageDone = true;
+    }
+
+    private static String okMark(Boolean ok) {
+        if (ok == null) return "—";
+        return ok ? "✅" : "⚠️";
     }
 
     private static String integrityLabel(Boolean ok) {
