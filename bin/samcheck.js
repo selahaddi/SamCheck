@@ -141,7 +141,7 @@ if (args.includes('--cli') || args.includes('--check')) {
       const r = state.report;
       const dh = r.displayHardware;
       console.log('\n=================================================');
-      console.log(` SAMCHECK EKSPERTİZ ÖZETİ  |  ${r.verdictTitle.toUpperCase()} (${r.score}/100)`);
+      console.log(` SAMCHECK EKSPERTİZ ÖZETİ  |  ${r.verdictTitle.toLocaleUpperCase('tr-TR')} (${r.score}/100)`);
       console.log('=================================================');
       console.log(` Model        : ${r.identity.marketingName} (${r.identity.modelCode})`);
       console.log(` Seri No      : ${r.identity.serialNumber}`);
@@ -202,6 +202,25 @@ if (args.includes('--cli') || args.includes('--check')) {
             : '-'
         }`
       );
+      const c = r.connectivity;
+      if (c) {
+        console.log(
+          ` Şebeke       : SIM ${c.simInserted === true ? 'takılı' : c.simInserted === false ? 'yok' : '?'} • ${
+            c.voiceServiceState || '-'
+          }${c.networkType ? ` (${c.networkType})` : ''}${c.signalLevel !== null ? ` • Sinyal ${c.signalLevel}/4` : ''}`
+        );
+        console.log(
+          ` Şarj Soketi  : ${
+            c.chargingPortOk === true ? `Çalışıyor (+${c.chargingCurrentMa} mA)` : c.chargingPortOk === false ? 'AKIM YOK!' : 'Ölçülemedi'
+          } • Bluetooth: ${c.bluetoothState || '-'}`
+        );
+      }
+      if (r.accounts) {
+        console.log(
+          ` Hesaplar     : Google ${r.accounts.googleAccountCount} • Samsung ${r.accounts.samsungAccountCount} (toplam ${r.accounts.totalAccountCount})`
+        );
+      }
+      console.log(` IMEI 1       : ${r.identity.imei1 || 'Okunamadı'}${r.identity.imei2 ? ` • IMEI 2: ${r.identity.imei2}` : ''}`);
       console.log('-------------------------------------------------');
       for (const f of r.findings) {
         const tag =

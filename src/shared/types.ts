@@ -162,6 +162,35 @@ export interface DeviceDisplayHardware {
   hasBarometer: boolean;
 }
 
+/** Signed-in accounts (types only, never names). Google = FRP lock, Samsung = Reactivation Lock. */
+export interface DeviceAccounts {
+  readOk: boolean;
+  totalAccountCount: number;
+  googleAccountCount: number;
+  samsungAccountCount: number;
+}
+
+export interface DeviceConnectivity {
+  simSlotCount: number | null;
+  simState: string | null;
+  simInserted: boolean | null;
+  simLocked: boolean;
+  voiceServiceState: string | null;
+  dataServiceState: string | null;
+  /** 0 (none) – 4 (full bars) */
+  signalLevel: number | null;
+  networkType: string | null;
+  bluetoothEnabled: boolean | null;
+  bluetoothState: string | null;
+  /** null = Wi-Fi antenna test not run (yet / unsupported) */
+  wifiNetworksFound: number | null;
+  wifiSaw5Ghz: boolean | null;
+  wifiStrongestRssi: number | null;
+  /** null = could not be judged (battery full, current unreadable, not on USB power) */
+  chargingPortOk: boolean | null;
+  chargingCurrentMa: number | null;
+}
+
 export interface DeviceInspectionReport {
   id: string;
   inspectedAtIso: string;
@@ -177,6 +206,8 @@ export interface DeviceInspectionReport {
   battery: DeviceBattery;
   storage: DeviceStorage;
   displayHardware: DeviceDisplayHardware;
+  connectivity?: DeviceConnectivity;
+  accounts?: DeviceAccounts | null;
   findings: SmartRiskFinding[];
 }
 

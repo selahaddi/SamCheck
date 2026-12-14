@@ -7,6 +7,8 @@ import {
   AdbPollState,
   CompanionApkTelemetry,
   ConnectedAdbDevice,
+  DeviceAccounts,
+  DeviceConnectivity,
   DeviceDisplayHardware,
   DeviceInspectionReport,
   DeviceScreenshotResult,
@@ -408,7 +410,9 @@ export function parseDisplayHardwareForensics(params: {
   }
 
   const fpsMatches = [
-    ...rawDisplay.matchAll(/(?:fps|refreshRate|vsyncRate)=([0-9]+(?:\.[0-9]+)?)/gi),
+    // Word-boundary guard: `maxRefreshRate=` / `minRefreshRate=` are app frame-rate POLICY limits
+    // (e.g. 120 on a 60 Hz panel), not what the panel supports. Only mode fps / refreshRate count.
+    ...rawDisplay.matchAll(/(?<![A-Za-z])(?:fps|refreshRate|vsyncRate)=([0-9]+(?:\.[0-9]+)?)/g),
   ];
   let reportedMaxHz: number | null = null;
   for (const m of fpsMatches) {
@@ -539,6 +543,260 @@ export function parseDeviceOwnerDetected(raw: string): boolean {
     }
   }
   return false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Static data cache, IMEI lookup, accounts (FRP), SIM/network, Bluetooth, Wi-Fi antenna test
+// ---------------------------------------------------------------------------------------------
+
+const STATIC_TTL_MS = 60_000;
+
+interface StaticDeviceData {
+  serial: string;
+  readAtMs: number;
+  rawDf: string;
+  rawRootAndSelinux: string;
+  rawDisplay: string;
+  rawTouchVendor: string;
+  rawFingerprint: string;
+  rawCameras: string;
+  rawSensors: string;
+  imei1: string | null;
+  imei2: string | null;
+}
+
+let staticCache: StaticDeviceData | null = null;
+
+/**
+ * `service call iphonesubinfo` transaction numbers differ between Android releases, so several
+ * known variants are tried; only Luhn-valid 15-digit results are accepted.
+ */
+const IMEI1_CALL_VARIANTS = ['1', '4 i32 0 s16 com.android.shell', '2 s16 com.android.shell'];
+const IMEI2_CALL_VARIANTS = ['4 i32 1 s16 com.android.shell', '3 i32 1', '5 i32 1 s16 com.android.shell'];
+
+async function readImeiCandidates(serial: string, variants: string[], exclude?: string | null) {
+  for (const v of variants) {
+    const out = await runAdbSafe(['-s', serial, 'shell', `service call iphonesubinfo ${v} 2>/dev/null || true`], '', 2500);
+    const imei = parseImeiFromParcelOutput(out);
+    if (imei && imei !== exclude) return imei;
+  }
+  return null;
+}
+
+async function readStaticDeviceData(serial: string): Promise<StaticDeviceData> {
+  const [
+    rawDf,
+    rawRootAndSelinux,
+    rawDisplay,
+    rawTouchVendor,
+    rawFingerprint,
+    rawCameras,
+    rawSensors,
+    rawSlots,
+  ] = await Promise.all([
+    runAdbSafe(['-s', serial, 'shell', 'df', '-k', '/data']),
+    runAdbSafe(
+      [
+        '-s',
+        serial,
+        'shell',
+        'echo "SU=$(which su 2>/dev/null || true)"; echo "SELINUX=$(getenforce 2>/dev/null || true)"; echo "MAGISK=$(pm list packages com.topjohnwu.magisk 2>/dev/null || true)"',
+      ],
+      ''
+    ),
+    runAdbSafe([
+      '-s',
+      serial,
+      'shell',
+      'wm size 2>/dev/null; wm density 2>/dev/null; dumpsys display 2>/dev/null | grep -iE "DisplayDeviceInfo|mBaseDisplayInfo|DisplayInfo|supportedModes|modes \\[\\{|real [0-9]+ x [0-9]+|density [0-9]+|fps=|refreshRate=|vsyncRate=" | head -n 80 || true',
+    ]),
+    runAdbSafe(['-s', serial, 'shell', 'cat /sys/class/sec/tsp/vendor 2>/dev/null || true']),
+    runAdbSafe(['-s', serial, 'shell', 'dumpsys fingerprint 2>/dev/null | head -n 60 || true']),
+    runAdbSafe([
+      '-s',
+      serial,
+      'shell',
+      'dumpsys media.camera 2>/dev/null | grep -i "Number of camera devices" | head -n 5 || true',
+    ]),
+    runAdbSafe([
+      '-s',
+      serial,
+      'shell',
+      'dumpsys sensorservice 2>/dev/null | grep -iE "Total [0-9]+ h/w sensors|proximity|light|gyroscope|pressure|barometer" | head -n 120 || true',
+    ]),
+    runAdbSafe(['-s', serial, 'shell', 'getprop ro.multisim.simslotcount'], '', 3000),
+  ]);
+
+  const imei1 = await readImeiCandidates(serial, IMEI1_CALL_VARIANTS);
+  const slotCount = parseInt(rawSlots.trim(), 10);
+  const imei2 =
+    imei1 && (Number.isNaN(slotCount) || slotCount >= 2)
+      ? await readImeiCandidates(serial, IMEI2_CALL_VARIANTS, imei1)
+      : null;
+
+  return {
+    serial,
+    readAtMs: Date.now(),
+    rawDf,
+    rawRootAndSelinux,
+    rawDisplay,
+    rawTouchVendor,
+    rawFingerprint,
+    rawCameras,
+    rawSensors,
+    imei1,
+    imei2,
+  };
+}
+
+/**
+ * Parses `dumpsys content` "Accounts: N" block. Only account TYPES are kept; names (e-mail
+ * addresses) are discarded here and never leave this function.
+ */
+export function parseSyncAccounts(raw: string): DeviceAccounts | null {
+  const header = raw.match(/^\s*Accounts:\s*(\d+)\s*$/m);
+  if (!header) return null;
+  const declared = parseInt(header[1], 10);
+  const afterHeader = raw.slice((header.index ?? 0) + header[0].length).split('\n');
+  const types: string[] = [];
+  for (const line of afterHeader) {
+    const m = line.match(/^\s*Account\s+.+\s+u\d+\s+(\S+)\s*$/);
+    if (m) {
+      types.push(m[1]);
+      if (types.length >= declared) break;
+    }
+  }
+  return {
+    readOk: true,
+    totalAccountCount: Number.isNaN(declared) ? types.length : declared,
+    googleAccountCount: types.filter((t) => t === 'com.google').length,
+    samsungAccountCount: types.filter((t) => t === 'com.osp.app.signin').length,
+  };
+}
+
+export interface WifiAntennaTestResult {
+  testedAtIso: string;
+  networksFound: number;
+  saw5Ghz: boolean;
+  saw24Ghz: boolean;
+  strongestRssi: number | null;
+  restoredDisabled: boolean;
+}
+
+export function parseWifiScanResults(raw: string): WifiAntennaTestResult | null {
+  if (!/BSSID/i.test(raw) && !/No scan results/i.test(raw)) return null;
+  let networksFound = 0;
+  let saw5Ghz = false;
+  let saw24Ghz = false;
+  let strongestRssi: number | null = null;
+  for (const line of raw.split('\n')) {
+    const m = line.trim().match(/^([0-9a-f]{2}(?::[0-9a-f]{2}){5})\s+(\d{4})\s+(-?\d+)/i);
+    if (!m) continue;
+    networksFound++;
+    const freq = parseInt(m[2], 10);
+    const rssi = parseInt(m[3], 10);
+    if (freq >= 4900) saw5Ghz = true;
+    else if (freq >= 2400 && freq < 2500) saw24Ghz = true;
+    if (strongestRssi === null || rssi > strongestRssi) strongestRssi = rssi;
+  }
+  return {
+    testedAtIso: new Date().toISOString(),
+    networksFound,
+    saw5Ghz,
+    saw24Ghz,
+    strongestRssi,
+    restoredDisabled: /STATUS=.*disabled/i.test(raw),
+  };
+}
+
+const wifiTestBySerial = new Map<string, WifiAntennaTestResult>();
+const wifiTestInFlight = new Set<string>();
+
+/**
+ * Turns Wi-Fi on only if it was off, scans, then puts it back exactly as it was.
+ * Android 11+ (`cmd wifi`); older phones simply skip this test.
+ */
+async function runWifiAntennaTest(serial: string): Promise<WifiAntennaTestResult | null> {
+  // Scan results are not always ready after the first scan: retry up to 3 times.
+  const script =
+    'S=$(cmd wifi status 2>/dev/null | head -n1); echo "STATUS=$S"; W=0; ' +
+    'case "$S" in *disabled*) cmd wifi set-wifi-enabled enabled >/dev/null 2>&1; W=1; sleep 4;; esac; ' +
+    'i=0; R=""; while [ $i -lt 3 ]; do cmd wifi start-scan >/dev/null 2>&1; sleep 5; ' +
+    'R=$(cmd wifi list-scan-results 2>/dev/null); ' +
+    'N=$(echo "$R" | grep -cE "^ *[0-9a-fA-F][0-9a-fA-F]:"); [ "$N" -gt 0 ] && break; i=$((i+1)); done; ' +
+    'echo "$R"; ' +
+    'if [ "$W" = 1 ]; then cmd wifi set-wifi-enabled disabled >/dev/null 2>&1; fi; true';
+  const out = await runAdbSafe(['-s', serial, 'shell', script], '', 40000);
+  if (!/STATUS=\S/.test(out)) return null;
+  return parseWifiScanResults(out);
+}
+
+function scheduleWifiAntennaTest(serial: string): void {
+  if (wifiTestBySerial.has(serial) || wifiTestInFlight.has(serial)) return;
+  wifiTestInFlight.add(serial);
+  runWifiAntennaTest(serial)
+    .then((res) => {
+      if (res) {
+        wifiTestBySerial.set(serial, res);
+        cachedAtMs = 0; // force the next poll to rebuild the report with the result
+      }
+    })
+    .catch(() => {})
+    .finally(() => wifiTestInFlight.delete(serial));
+}
+
+export function buildConnectivity(params: {
+  props: Record<string, string>;
+  rawTelephony: string;
+  rawBluetooth: string;
+  wifiTest: WifiAntennaTestResult | null;
+  batteryLevel: number;
+  usbPowered: boolean;
+  currentMa: number | null;
+}): DeviceConnectivity {
+  const { props, rawTelephony, rawBluetooth, wifiTest, batteryLevel, usbPowered, currentMa } = params;
+
+  const slotRaw = parseInt(props['ro.multisim.simslotcount'] || props['ro.vendor.multisim.simslotcount'] || '', 10);
+  const simStates = (props['gsm.sim.state'] || props['vendor.gsm.sim.state'] || '')
+    .split(',')
+    .map((x) => x.trim().toUpperCase())
+    .filter(Boolean);
+  const simInserted = simStates.length
+    ? simStates.some((x) => x === 'LOADED' || x === 'READY' || x.includes('PIN') || x.includes('PUK') || x === 'NETWORK_LOCKED')
+    : null;
+  const simLocked = simStates.some((x) => x.includes('PIN') || x.includes('PUK') || x === 'NETWORK_LOCKED');
+
+  const voiceMatch = rawTelephony.match(/mVoiceRegState=\d+\((\w+)\)/);
+  const dataMatch = rawTelephony.match(/mDataRegState=\d+\((\w+)\)/);
+  const sigLine = rawTelephony.split('\n').find((l) => l.includes('mSignalStrength=')) || '';
+  const levelMatch = sigLine.match(/\blevel=(\d)/);
+  const ratMatch = rawTelephony.match(/getRilVoiceRadioTechnology=\d+\((\w+)\)/);
+
+  const btEnabled = rawBluetooth.match(/enabled:\s*(true|false)/i);
+  const btState = rawBluetooth.match(/state:\s*(\w+)/i);
+
+  let chargingPortOk: boolean | null = null;
+  if (usbPowered && currentMa !== null && batteryLevel < 100) {
+    chargingPortOk = currentMa > 0;
+  }
+
+  return {
+    simSlotCount: Number.isNaN(slotRaw) ? null : slotRaw,
+    simState: simStates.join(', ') || null,
+    simInserted,
+    simLocked,
+    voiceServiceState: voiceMatch ? voiceMatch[1] : null,
+    dataServiceState: dataMatch ? dataMatch[1] : null,
+    signalLevel: levelMatch ? parseInt(levelMatch[1], 10) : null,
+    networkType: ratMatch ? ratMatch[1] : null,
+    bluetoothEnabled: btEnabled ? btEnabled[1].toLowerCase() === 'true' : null,
+    bluetoothState: btState ? btState[1].toUpperCase() : null,
+    wifiNetworksFound: wifiTest ? wifiTest.networksFound : null,
+    wifiSaw5Ghz: wifiTest ? wifiTest.saw5Ghz : null,
+    wifiStrongestRssi: wifiTest ? wifiTest.strongestRssi : null,
+    chargingPortOk,
+    chargingCurrentMa: usbPowered ? currentMa : null,
+  };
 }
 
 /** One stable report number per connected phone for the whole app session (PDF no. must not change). */
@@ -813,9 +1071,18 @@ async function pollConnectedSamsungDeviceInternal(
   }
 
   try {
-    const [
-      rawProps,
-      rawBattery,
+    // Values that never change while the phone is plugged in are read once (or on manual refresh)
+    // instead of every 6 seconds: far fewer adb processes, less load on phone and PC.
+    const staticStale =
+      forceRefresh ||
+      !staticCache ||
+      staticCache.serial !== adbSerial ||
+      nowMs - staticCache.readAtMs > STATIC_TTL_MS;
+    if (staticStale) {
+      staticCache = await readStaticDeviceData(adbSerial);
+    }
+    const st = staticCache as StaticDeviceData;
+    const {
       rawDf,
       rawRootAndSelinux,
       rawDisplay,
@@ -823,19 +1090,29 @@ async function pollConnectedSamsungDeviceInternal(
       rawFingerprint,
       rawCameras,
       rawSensors,
+      imei1: staticImei1,
+      imei2: staticImei2,
+    } = st;
+
+    const [
+      rawProps,
+      rawBattery,
+      sysfsOut,
+      rawTelephony,
+      rawBluetooth,
+      rawAccounts,
       rawDevicePolicy,
       installedVersion,
       apkTelemetry,
     ] = await Promise.all([
       runAdb(['-s', adbSerial, 'shell', 'getprop']),
       runAdb(['-s', adbSerial, 'shell', 'dumpsys', 'battery']),
-      runAdbSafe(['-s', adbSerial, 'shell', 'df', '-k', '/data']),
       runAdbSafe(
         [
           '-s',
           adbSerial,
           'shell',
-          'echo "SU=$(which su 2>/dev/null || true)"; echo "SELINUX=$(getenforce 2>/dev/null || true)"; echo "MAGISK=$(pm list packages com.topjohnwu.magisk 2>/dev/null || true)"',
+          'echo "ASOC=$(cat /sys/class/power_supply/battery/fg_asoc 2>/dev/null || true)"; echo "CYCLE=$(cat /sys/class/power_supply/battery/battery_cycle 2>/dev/null || true)"; echo "CURR=$(cat /sys/class/power_supply/battery/current_now 2>/dev/null || true)"; echo "DESIGN=$(cat /sys/class/power_supply/battery/charge_full_design /sys/class/power_supply/battery/fg_fullcapnom 2>/dev/null | head -n 1 || true)"',
         ],
         ''
       ),
@@ -843,21 +1120,20 @@ async function pollConnectedSamsungDeviceInternal(
         '-s',
         adbSerial,
         'shell',
-        'wm size 2>/dev/null; wm density 2>/dev/null; dumpsys display 2>/dev/null | grep -iE "DisplayDeviceInfo|mBaseDisplayInfo|DisplayInfo|supportedModes|modes \\[\\{|real [0-9]+ x [0-9]+|density [0-9]+|fps=|refreshRate=|vsyncRate=" | head -n 45 || true',
-      ]),
-      runAdbSafe(['-s', adbSerial, 'shell', 'cat /sys/class/sec/tsp/vendor 2>/dev/null || true']),
-      runAdbSafe(['-s', adbSerial, 'shell', 'dumpsys fingerprint 2>/dev/null | head -n 45 || true']),
-      runAdbSafe([
-        '-s',
-        adbSerial,
-        'shell',
-        'dumpsys media.camera 2>/dev/null | grep -i "Number of camera devices" | head -n 5 || true',
+        'dumpsys telephony.registry 2>/dev/null | grep -m4 -E "mServiceState=|mSignalStrength=" || true',
       ]),
       runAdbSafe([
         '-s',
         adbSerial,
         'shell',
-        'dumpsys sensorservice 2>/dev/null | grep -iE "Total [0-9]+ h/w sensors|proximity|light|gyroscope|pressure|barometer" | head -n 120 || true',
+        'dumpsys bluetooth_manager 2>/dev/null | grep -m3 -iE "^ *enabled:|^ *state:" || true',
+      ]),
+      // Account TYPES only are used (names are dropped immediately in parseSyncAccounts)
+      runAdbSafe([
+        '-s',
+        adbSerial,
+        'shell',
+        'dumpsys content 2>/dev/null | grep -E "^ *Accounts: [0-9]+|^ *Account .+ u[0-9]+ [A-Za-z]" | head -n 80 || true',
       ]),
       runAdbSafe([
         '-s',
@@ -1019,21 +1295,6 @@ async function pollConnectedSamsungDeviceInternal(
     let currentMa = batParsed.currentMa;
     let designCapacityMah: number | null = null;
 
-    // Always read extra Samsung battery sysfs + attempt non-intrusive IMEI1/IMEI2 lookup
-    const [sysfsOut, rawImei1, rawImei2] = await Promise.all([
-      runAdbSafe(
-        [
-          '-s',
-          adbSerial,
-          'shell',
-          'echo "ASOC=$(cat /sys/class/power_supply/battery/fg_asoc 2>/dev/null || true)"; echo "CYCLE=$(cat /sys/class/power_supply/battery/battery_cycle 2>/dev/null || true)"; echo "CURR=$(cat /sys/class/power_supply/battery/current_now 2>/dev/null || true)"; echo "DESIGN=$(cat /sys/class/power_supply/battery/charge_full_design /sys/class/power_supply/battery/fg_fullcapnom 2>/dev/null | head -n 1 || true)"',
-        ],
-        ''
-      ),
-      runAdbSafe(['-s', adbSerial, 'shell', 'service call iphonesubinfo 1 2>/dev/null || true'], '', 2500),
-      runAdbSafe(['-s', adbSerial, 'shell', 'service call iphonesubinfo 3 i32 2 2>/dev/null || true'], '', 2500),
-    ]);
-
     const fallback = parseSysfsBatteryFallback(sysfsOut);
     if (healthPercent === null && fallback.healthPercent !== null) {
       healthPercent = fallback.healthPercent;
@@ -1049,10 +1310,21 @@ async function pollConnectedSamsungDeviceInternal(
     }
 
     const imei1 =
-      parseImeiFromParcelOutput(rawImei1) ||
+      staticImei1 ||
       (props['ril.imei'] && validateImeiLuhn(props['ril.imei']).valid ? props['ril.imei'] : null);
-    const imei2Raw = parseImeiFromParcelOutput(rawImei2);
-    const imei2 = imei2Raw && imei2Raw !== imei1 ? imei2Raw : null;
+    const imei2 = staticImei2 && staticImei2 !== imei1 ? staticImei2 : null;
+
+    const accounts = parseSyncAccounts(rawAccounts);
+    const wifiTest = wifiTestBySerial.get(adbSerial) ?? null;
+    const connectivity = buildConnectivity({
+      props,
+      rawTelephony,
+      rawBluetooth,
+      wifiTest,
+      batteryLevel: batParsed.level,
+      usbPowered: /USB powered:\s*true/i.test(rawBattery),
+      currentMa,
+    });
 
     const storage = parseDfDataOutput(rawDf);
     const displayHardware = parseDisplayHardwareForensics({
@@ -1119,7 +1391,12 @@ async function pollConnectedSamsungDeviceInternal(
       },
       storage,
       displayHardware,
+      connectivity,
+      accounts,
     });
+
+    // Wi-Fi antenna test needs ~10 s and briefly toggles Wi-Fi: run it once per phone in background
+    scheduleWifiAntennaTest(adbSerial);
 
     cachedReportSerial = adbSerial;
     cachedReport = report;

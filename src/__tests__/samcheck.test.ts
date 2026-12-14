@@ -503,3 +503,108 @@ describe('SamCheck v3.1.1 quick fixes', () => {
     expect(validateTelemetryRequest({ ...ok, 'x-samcheck-token': 'wrong' })).toBe(401);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// Real-device fixtures (Galaxy A50 SM-A505F, Android 11) — personal data masked.
+// ---------------------------------------------------------------------------------------------
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  buildConnectivity,
+  parseSyncAccounts,
+  parseWifiScanResults,
+} from '../../electron/adbService';
+
+const fx = (name: string) =>
+  readFileSync(join(__dirname, 'fixtures', 'a50-sm-a505f-android11', name), 'utf8');
+
+describe('SamCheck real-device fixtures (Galaxy A50, Android 11)', () => {
+  it('reads 60 Hz from mode list and ignores the 120 Hz maxRefreshRate POLICY line', () => {
+    const dh = parseDisplayHardwareForensics({
+      modelCode: 'SM-A505F',
+      rawDisplay: fx('display.txt'),
+      rawTouchVendor: 'MELFAS',
+      rawFingerprint: '',
+      rawCameras: '',
+      rawSensors: '',
+    });
+    expect(dh.reportedMaxHz).toBe(60);
+    expect(dh.hzMismatch).toBe(false);
+  });
+
+  it('still catches a 60 Hz aftermarket panel on a 120 Hz model even with a 120 Hz policy line', () => {
+    const dh = parseDisplayHardwareForensics({
+      modelCode: 'SM-S901B',
+      rawDisplay: fx('display.txt'),
+      rawTouchVendor: '',
+      rawFingerprint: '',
+      rawCameras: '',
+      rawSensors: '',
+    });
+    expect(dh.reportedMaxHz).toBe(60);
+    expect(dh.hzMismatch).toBe(true);
+  });
+
+  it('counts Google / Samsung accounts from dumpsys content without keeping names', () => {
+    const acc = parseSyncAccounts(fx('accounts.txt'));
+    expect(acc).not.toBeNull();
+    expect(acc!.totalAccountCount).toBe(11);
+    expect(acc!.googleAccountCount).toBe(1);
+    expect(acc!.samsungAccountCount).toBe(1);
+    expect(JSON.stringify(acc)).not.toContain('kullanici');
+    expect(parseSyncAccounts('')).toBeNull();
+  });
+
+  it('parses Wi-Fi antenna scan (2.4 + 5 GHz) and network / bluetooth / charging state', () => {
+    const wifi = parseWifiScanResults(`STATUS=Wifi is disabled\n${fx('wifi-scan.txt')}`);
+    expect(wifi!.networksFound).toBeGreaterThan(5);
+    expect(wifi!.saw5Ghz).toBe(true);
+    expect(wifi!.saw24Ghz).toBe(true);
+    expect(parseWifiScanResults('STATUS=Wifi is enabled\nNo scan results')!.networksFound).toBe(0);
+
+    const battery = parseBatteryDumpsys(fx('battery.txt'));
+    const conn = buildConnectivity({
+      props: { 'gsm.sim.state': 'LOADED', 'ro.multisim.simslotcount': '1' },
+      rawTelephony: fx('telephony.txt'),
+      rawBluetooth: fx('bluetooth.txt'),
+      wifiTest: wifi,
+      batteryLevel: 50,
+      usbPowered: true,
+      currentMa: battery.currentMa,
+    });
+    expect(conn.simInserted).toBe(true);
+    expect(conn.voiceServiceState).toBe('IN_SERVICE');
+    expect(conn.networkType).toBe('LTE');
+    expect(conn.signalLevel).toBe(4);
+    expect(conn.bluetoothState).toBe('ON');
+    expect(conn.chargingPortOk).toBe(true);
+    expect(battery.cycleCount).toBe(2619);
+  });
+
+  it('turns accounts, no-service SIM and dead charging port into findings', () => {
+    const clean = createDemoReport('clean-tr-s24u');
+    const base = {
+      simSlotCount: 1, simState: 'LOADED', simInserted: true, simLocked: false,
+      voiceServiceState: 'OUT_OF_SERVICE', dataServiceState: 'OUT_OF_SERVICE', signalLevel: 0,
+      networkType: null, bluetoothEnabled: true, bluetoothState: 'ON',
+      wifiNetworksFound: 0, wifiSaw5Ghz: false, wifiStrongestRssi: null,
+      chargingPortOk: false, chargingCurrentMa: -300,
+    };
+    const res = recomputeReportWithPhysicalChecks(
+      { ...clean, connectivity: base, accounts: { readOk: true, totalAccountCount: 2, googleAccountCount: 1, samsungAccountCount: 1 } },
+      ALL_PASSED_CHECKS
+    );
+    const ids = res.findings.map((f) => f.id);
+    expect(ids).toContain('accounts-frp-lock-risk');
+    expect(ids).toContain('network-no-service');
+    expect(ids).toContain('wifi-antenna-no-networks');
+    expect(ids).toContain('charging-port-no-current');
+    expect(res.verdict).toBe('attention');
+  });
+
+  it('treats unknown CSC on a phone in Turkey as "verify", not as foreign', () => {
+    const o = classifyOrigin('SM-A505F', 'XYZ', 'TR');
+    expect(o.origin).toBe('UNKNOWN');
+    expect(classifyOrigin('SM-A505F', 'XYZ', 'DE').origin).toBe('FOREIGN');
+  });
+});

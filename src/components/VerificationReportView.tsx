@@ -59,7 +59,10 @@ export const VerificationReportView: React.FC<VerificationReportViewProps> = ({
 
   const passChecks = physicalChecks.filter((c) => c.status === 'pass').length;
   const failChecks = physicalChecks.filter((c) => c.status === 'fail').length;
-  const doneChecks = passChecks + failChecks;
+  const naChecks = physicalChecks.filter((c) => c.status === 'na').length;
+  const doneChecks = passChecks + failChecks + naChecks;
+  const conn = report.connectivity;
+  const acc = report.accounts;
 
   const rows: VerificationRow[] = [
     {
@@ -354,6 +357,97 @@ export const VerificationReportView: React.FC<VerificationReportViewProps> = ({
           ? 'Anabant Bilinmiyor'
           : 'Normal',
     },
+    ...(acc
+      ? [
+          {
+            id: 'accounts-frp',
+            component: 'Hesap Kilidi (Google FRP / Samsung)',
+            expected: 'Hesap Yok (Sıfırlamaya Hazır)',
+            actual: `Google: ${acc.googleAccountCount} • Samsung: ${acc.samsungAccountCount}`,
+            status: (acc.googleAccountCount + acc.samsungAccountCount > 0 ? 'attention' : 'normal') as RowStatus,
+            statusLabel:
+              acc.googleAccountCount + acc.samsungAccountCount > 0 ? 'Hesap Açık!' : 'Kilit Yok',
+          },
+        ]
+      : []),
+    ...(conn
+      ? [
+          {
+            id: 'sim-network',
+            component: 'SIM & Şebeke (Modem / Anten)',
+            expected: 'Şebekede (IN_SERVICE)',
+            actual:
+              conn.simInserted === false
+                ? 'SIM Takılı Değil'
+                : `${conn.voiceServiceState || 'Bilinmiyor'}${conn.networkType ? ` • ${conn.networkType}` : ''}${
+                    conn.signalLevel !== null ? ` • Sinyal ${conn.signalLevel}/4` : ''
+                  }`,
+            status: (conn.simInserted !== true || conn.simLocked
+              ? 'unknown'
+              : conn.voiceServiceState === 'IN_SERVICE'
+              ? 'normal'
+              : 'attention') as RowStatus,
+            statusLabel:
+              conn.simInserted !== true
+                ? 'Test Edilmedi'
+                : conn.simLocked
+                ? 'PIN Bekliyor'
+                : conn.voiceServiceState === 'IN_SERVICE'
+                ? 'Çalışıyor'
+                : 'Şebeke Yok!',
+          },
+          {
+            id: 'wifi-antenna',
+            component: 'Wi-Fi Anten Testi (Otomatik Tarama)',
+            expected: 'Çevredeki Ağlar Görülmeli',
+            actual:
+              conn.wifiNetworksFound === null
+                ? 'Test sürüyor / desteklenmiyor'
+                : `${conn.wifiNetworksFound} ağ${conn.wifiSaw5Ghz ? ' • 5 GHz var' : ''}${
+                    conn.wifiStrongestRssi !== null ? ` • ${conn.wifiStrongestRssi} dBm` : ''
+                  }`,
+            status: (conn.wifiNetworksFound === null
+              ? 'unknown'
+              : conn.wifiNetworksFound > 0
+              ? 'normal'
+              : 'attention') as RowStatus,
+            statusLabel:
+              conn.wifiNetworksFound === null
+                ? 'Bekleniyor'
+                : conn.wifiNetworksFound > 0
+                ? 'Çalışıyor'
+                : 'Ağ Bulunamadı',
+          },
+          {
+            id: 'bluetooth',
+            component: 'Bluetooth Modülü',
+            expected: 'Açılabilir (ON / OFF)',
+            actual: conn.bluetoothState || 'Okunamadı',
+            status: (conn.bluetoothState === 'ON' || conn.bluetoothState === 'OFF'
+              ? 'normal'
+              : 'unknown') as RowStatus,
+            statusLabel: conn.bluetoothState === 'ON' ? 'Açık' : conn.bluetoothState === 'OFF' ? 'Kapalı' : 'Belirsiz',
+          },
+          {
+            id: 'charging-port',
+            component: 'Şarj Soketi & Şarj Entegresi',
+            expected: 'USB Bağlıyken Pozitif Akım',
+            actual:
+              conn.chargingCurrentMa !== null ? `${conn.chargingCurrentMa} mA` : 'Ölçülemedi',
+            status: (conn.chargingPortOk === true
+              ? 'normal'
+              : conn.chargingPortOk === false
+              ? 'attention'
+              : 'unknown') as RowStatus,
+            statusLabel:
+              conn.chargingPortOk === true
+                ? 'Şarj Oluyor'
+                : conn.chargingPortOk === false
+                ? 'Akım Yok!'
+                : 'Pil Dolu / Ölçülemedi',
+          },
+        ]
+      : []),
     {
       id: 'physical-tests',
       component: 'Fiziksel Donanım Testleri (8 Adım APK)',
@@ -362,13 +456,13 @@ export const VerificationReportView: React.FC<VerificationReportViewProps> = ({
       status:
         failChecks > 0
           ? 'changed'
-          : passChecks === physicalChecks.length
+          : doneChecks === physicalChecks.length
           ? 'normal'
           : 'unknown',
       statusLabel:
         failChecks > 0
           ? `${failChecks} Parça Kusurlu!`
-          : passChecks === physicalChecks.length
+          : doneChecks === physicalChecks.length
           ? 'Tamamı Sağlam'
           : 'Eksik Test Var',
     },

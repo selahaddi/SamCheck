@@ -1,7 +1,9 @@
 import {
   BtkVerificationStatus,
   CompanionApkTelemetry,
+  DeviceAccounts,
   DeviceBattery,
+  DeviceConnectivity,
   DeviceDisplayHardware,
   DeviceIdentity,
   DeviceInspectionReport,
@@ -45,6 +47,8 @@ export function evaluateDeviceRisks(params: {
   referenceDate?: Date;
   /** Result of the installed-app scan; undefined = not scanned yet. */
   suspiciousApps?: InstalledAppInfo[];
+  connectivity?: DeviceConnectivity;
+  accounts?: DeviceAccounts | null;
 }): {
   findings: SmartRiskFinding[];
   verdict: OverallVerdict;
@@ -63,6 +67,8 @@ export function evaluateDeviceRisks(params: {
     btkStatus = 'unchecked',
     referenceDate = new Date(),
     suspiciousApps,
+    connectivity,
+    accounts,
   } = params;
   const findings: SmartRiskFinding[] = [];
   let score = 100;
@@ -138,24 +144,28 @@ export function evaluateDeviceRisks(params: {
   // APK multi-touch, biometric hardware & deep stress test forensics
   if (apkTelemetry) {
     if (!apkTelemetry.hasJazzhandMultitouch && identity.isSamsungDevice !== false) {
-      score -= 10;
+      // A software feature declaration, not proof of a replaced screen: inform, don't penalise
       findings.push({
         id: 'apk-limited-multitouch-driver',
-        severity: 'warning',
+        severity: 'info',
         title: 'Sınırlı Çoklu Dokunmatik Sürücüsü Algılandı',
         description:
-          'Yardımcı test uygulaması bu cihazda 5+ parmak çoklu dokunmatik sürücüsünün (Jazzhand) raporlanmadığını tespit etti. Yan sanayi ekran kontrolcüsü olabilir; 2. testte 5-10 parmak basarak mutlaka teyit edin.',
+          'Telefon yazılımı 5+ parmak çoklu dokunma özelliğini (Jazzhand) beyan etmiyor. Bazı modeller bunu fabrikadan beyan etmez; tek başına ekran değişimi kanıtı değildir. 2. testte 5-10 parmak basarak teyit edin.',
       });
     }
 
     if (apkTelemetry.biometricHwStatus === 'HW_UNAVAILABLE') {
-      score -= 22;
+      // Can also be returned temporarily (lock-out, sensor busy): critical only when the
+      // ADB fingerprint forensics independently point to a replaced / uncalibrated sensor.
+      const corroborated =
+        displayHardware.fpUidMatched === false || displayHardware.fpCalibrationOk === false;
+      score -= corroborated ? 22 : 10;
       findings.push({
         id: 'apk-biometric-hw-unavailable',
-        severity: 'critical',
+        severity: corroborated ? 'critical' : 'warning',
         title: 'Parmak İzi Sensör Donanımı Kullanılamıyor (HW_UNAVAILABLE)',
         description:
-          'Android biyometrik servisi parmak izi okuyucu donanımının yanıt vermediğini bildiriyor. Ekran/sensör değişimi sırasında kablo zarar görmüş veya kalibrasyon bozulmuş olabilir.',
+          'Android biyometrik servisi parmak izi okuyucu donanımının yanıt vermediğini bildiriyor. Ekran/sensör değişimi sırasında kablo zarar görmüş veya kalibrasyon bozulmuş olabilir. Geçici kilitlenme ihtimaline karşı Ayarlar > Biyometri bölümünden parmak izi eklemeyi deneyin.',
       });
     }
 
@@ -469,6 +479,131 @@ export function evaluateDeviceRisks(params: {
     });
   }
 
+  // 4a. Signed-in accounts: Google = FRP lock after reset, Samsung = Reactivation Lock
+  if (accounts && accounts.readOk) {
+    const g = accounts.googleAccountCount;
+    const sm = accounts.samsungAccountCount;
+    if (g > 0 || sm > 0) {
+      score -= 10;
+      const parts = [
+        g > 0 ? `${g} Google hesabı (sıfırlama sonrası FRP kilidi)` : null,
+        sm > 0 ? `${sm} Samsung hesabı (Reactivation Lock / Find My Mobile)` : null,
+      ].filter(Boolean);
+      findings.push({
+        id: 'accounts-frp-lock-risk',
+        severity: 'warning',
+        title: `Telefonda Hâlâ Hesap Açık: ${parts.join(' + ')}`,
+        description:
+          'Satıcının hesapları telefondan çıkarılmadan cihaz sıfırlanırsa telefon "Google doğrulaması / Samsung hesabı" ekranında kilitlenir ve yeni sahibi kullanamaz. Teslimden önce Ayarlar > Hesaplar ve yedekleme > Hesapları yönet bölümünden tüm hesaplar kaldırılmalı, ardından fabrika ayarlarına sıfırlanmalıdır.',
+      });
+    } else {
+      findings.push({
+        id: 'accounts-clean',
+        severity: 'good',
+        title: 'Google / Samsung Hesap Kilidi Yok',
+        description:
+          'Telefonda açık Google veya Samsung hesabı bulunmuyor; sıfırlama sonrası FRP / Reactivation Lock riski görünmüyor.',
+      });
+    }
+  }
+
+  // 4a-2. SIM / network, Wi-Fi antenna, Bluetooth, charging port
+  if (connectivity) {
+    if (connectivity.simInserted === false) {
+      findings.push({
+        id: 'network-no-sim',
+        severity: 'info',
+        title: 'SIM Kart Takılı Değil — Şebeke Testi Yapılamadı',
+        description:
+          'Şebeke (sinyal, arama) ve IMEI kaydı ile hat çalışıp çalışmadığını görmek için telefona bir SIM kart takıp sayfayı yenileyin.',
+      });
+    } else if (connectivity.simInserted === true && connectivity.simLocked) {
+      findings.push({
+        id: 'network-sim-locked',
+        severity: 'info',
+        title: 'SIM Kart PIN / Ağ Kilidi Bekliyor',
+        description: 'SIM PIN kodunu girdikten sonra şebeke testi otomatik tamamlanır.',
+      });
+    } else if (connectivity.simInserted === true && connectivity.voiceServiceState) {
+      if (connectivity.voiceServiceState === 'IN_SERVICE') {
+        findings.push({
+          id: 'network-in-service',
+          severity: 'good',
+          title: `SIM ve Şebeke Çalışıyor (${connectivity.networkType || 'Hücresel'}${
+            connectivity.signalLevel !== null ? `, sinyal ${connectivity.signalLevel}/4` : ''
+          })`,
+          description:
+            'Takılı SIM kart şebekeye kayıt oldu. Modem, anten ve IMEI şu an hat alıyor; yine de kısa bir arama testi yapmanız önerilir.',
+        });
+      } else {
+        score -= 18;
+        findings.push({
+          id: 'network-no-service',
+          severity: 'warning',
+          title: `SIM Takılı Ama Şebeke Yok (${connectivity.voiceServiceState})`,
+          description:
+            'SIM kart okunuyor fakat telefon şebekeye kayıt olamıyor. IMEI kapatılmış/kayıtsız olabilir, modem veya anten arızalı olabilir. e-Devlet IMEI sorgusunu yapın ve başka bir SIM ile tekrar deneyin.',
+          actionLabel: "e-Devlet IMEI Sorgulama'yı Aç",
+          actionUrl: EDEVLET_IMEI_URL,
+        });
+      }
+    }
+
+    if (connectivity.wifiNetworksFound !== null) {
+      if (connectivity.wifiNetworksFound === 0) {
+        score -= 10;
+        findings.push({
+          id: 'wifi-antenna-no-networks',
+          severity: 'warning',
+          title: 'Wi-Fi Anten Testi: Hiç Kablosuz Ağ Bulunamadı',
+          description:
+            'Otomatik Wi-Fi taramasında çevrede hiçbir ağ görülmedi. Ortamda Wi-Fi yayını varsa Wi-Fi anteni veya çipi arızalı olabilir; bir modeme bağlanarak teyit edin.',
+        });
+      } else {
+        findings.push({
+          id: 'wifi-antenna-ok',
+          severity: 'good',
+          title: `Wi-Fi Anteni Çalışıyor (${connectivity.wifiNetworksFound} ağ bulundu${
+            connectivity.wifiSaw5Ghz ? ', 5 GHz dahil' : ''
+          })`,
+          description: `Otomatik taramada ${connectivity.wifiNetworksFound} kablosuz ağ algılandı${
+            connectivity.wifiStrongestRssi !== null
+              ? ` (en güçlü sinyal ${connectivity.wifiStrongestRssi} dBm)`
+              : ''
+          }. Wi-Fi ayarınız test sonrası eski haline döndürüldü.`,
+        });
+      }
+    }
+
+    if (connectivity.bluetoothState && !['ON', 'OFF', 'TURNING_ON', 'TURNING_OFF', 'BLE_ON'].includes(connectivity.bluetoothState)) {
+      findings.push({
+        id: 'bluetooth-abnormal-state',
+        severity: 'info',
+        title: `Bluetooth Durumu Olağandışı (${connectivity.bluetoothState})`,
+        description: 'Bluetooth ayarından açıp kapatarak ve bir kulaklığa bağlanarak teyit edin.',
+      });
+    }
+
+    if (connectivity.chargingPortOk === false) {
+      score -= 12;
+      findings.push({
+        id: 'charging-port-no-current',
+        severity: 'warning',
+        title: 'Şarj Soketi Akım Almıyor Olabilir',
+        description: `Telefon USB'ye bağlı olduğu halde batarya şarj olmuyor (anlık akım ${
+          connectivity.chargingCurrentMa ?? '?'
+        } mA). Kablo/port temassızlığı, oksitlenmiş şarj soketi veya şarj entegresi arızası olabilir; adaptörle tekrar deneyin.`,
+      });
+    } else if (connectivity.chargingPortOk === true) {
+      findings.push({
+        id: 'charging-port-ok',
+        severity: 'good',
+        title: `Şarj Soketi Çalışıyor (+${connectivity.chargingCurrentMa ?? '?'} mA)`,
+        description: 'USB bağlantısı üzerinden bataryaya şarj akımı ulaşıyor; şarj soketi ve entegresi akım iletiyor.',
+      });
+    }
+  }
+
   // 4b. Root / hook / patch tools found by the installed-app scan
   if (suspiciousApps && suspiciousApps.length > 0) {
     const criticalApps = suspiciousApps.filter((a) => a.suspiciousLevel !== 'warning');
@@ -734,6 +869,8 @@ export function recomputeReportWithPhysicalChecks(
     btkStatus,
     referenceDate: new Date(baseReport.inspectedAtIso),
     suspiciousApps,
+    connectivity: baseReport.connectivity,
+    accounts: baseReport.accounts,
   });
 
   return {
@@ -756,6 +893,8 @@ export function buildInspectionReport(params: {
   battery: DeviceBattery;
   storage: DeviceStorage;
   displayHardware: DeviceDisplayHardware;
+  connectivity?: DeviceConnectivity;
+  accounts?: DeviceAccounts | null;
   physicalChecks?: PhysicalCheckItem[];
   apkTelemetry?: CompanionApkTelemetry | null;
   inspectedAt?: Date;
@@ -771,6 +910,8 @@ export function buildInspectionReport(params: {
     physicalChecks: params.physicalChecks,
     apkTelemetry: params.apkTelemetry,
     referenceDate: now,
+    connectivity: params.connectivity,
+    accounts: params.accounts,
   });
 
   return {
@@ -788,6 +929,8 @@ export function buildInspectionReport(params: {
     battery: params.battery,
     storage: params.storage,
     displayHardware: params.displayHardware,
+    connectivity: params.connectivity,
+    accounts: params.accounts,
     findings: evaluation.findings,
   };
 }

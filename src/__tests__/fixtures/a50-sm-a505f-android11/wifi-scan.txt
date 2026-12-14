@@ -1,0 +1,15 @@
+    BSSID              Frequency      RSSI           Age(sec)     SSID                                 Flags
+  aa:bb:cc:dd:ee:02 5260 -46 0,772 ag2 [WPA-PSK-CCMP][WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS]
+  aa:bb:cc:dd:ee:03 2412 -50 0,772 ag3 [WPA-PSK-CCMP][WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS]
+  aa:bb:cc:dd:ee:04 2412 -59 0,772 ag4 [WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS]
+  aa:bb:cc:dd:ee:05 2412 -65 0,772 ag5 [WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS]
+  aa:bb:cc:dd:ee:06 2437 -71 0,772 ag6 [WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS][PASSPOINT]
+  aa:bb:cc:dd:ee:07 2442 -74 0,772 ag7 [WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS]
+  aa:bb:cc:dd:ee:08 5280 -75 0,772 ag8 [WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS]
+  aa:bb:cc:dd:ee:09 2462 -77 0,772 ag9 [WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS][PASSPOINT]
+  aa:bb:cc:dd:ee:0a 2427 -82 0,772 ag10 [WPA-PSK-CCMP][WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS]
+  aa:bb:cc:dd:ee:0b 2452 -82 0,772 ag11 [WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS]
+  aa:bb:cc:dd:ee:0c 5600 -83 0,772 ag12 [WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS]
+  aa:bb:cc:dd:ee:0d 5220 -84 0,772 ag13 [WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS][PASSPOINT]
+  aa:bb:cc:dd:ee:0e 5220 -84 0,772 ag14
+  aa:bb:cc:dd:ee:0f 5200 -89 0,772 ag15 [WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS][WPS][PASSPOINT]
