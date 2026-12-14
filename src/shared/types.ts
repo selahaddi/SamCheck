@@ -353,6 +353,16 @@ export interface CompanionApkTelemetry {
   acousticLoopbackPassed?: boolean | null;
   acousticToneSnrDb?: number;
   vibrationAutoVerified?: boolean | null;
+  /** Earpiece tone heard by a microphone (automatic, no user verdict) */
+  earpieceAutoPassed?: boolean | null;
+  earpieceToneSnrDb?: number;
+  /** Loudspeaker tone heard by the top (camcorder) microphone */
+  topMicAutoPassed?: boolean | null;
+  topMicToneSnrDb?: number;
+  /** Camera service confirmed the rear torch switched on */
+  torchAutoVerified?: boolean | null;
+  /** Stage 7 (guided keys / sensors / squeeze prompts) finished */
+  guidedStageDone?: boolean;
   vibrationAccelPeak?: number;
   cameraLiveOpenPassed?: boolean | null;
   cameraLiveOpenedCount?: number;

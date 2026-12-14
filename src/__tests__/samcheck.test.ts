@@ -14,6 +14,7 @@ import {
   recomputeReportWithPhysicalChecks,
 } from '../shared/riskEngine';
 import { createDemoReport } from '../shared/demoDevices';
+import { resolveApkVerdictForItem } from '../shared/apkVerdicts';
 import { DEFAULT_PHYSICAL_CHECKS } from '../shared/physicalChecklistData';
 import {
   classifySuspiciousPackage,
@@ -692,5 +693,54 @@ describe('e-Devlet IMEI result text classifier', () => {
     expect(classifyBtkResultText('Kayıp/çalıntı nedeniyle kapatılmıştır')).toBe('cloned_or_blacklisted');
     expect(classifyBtkResultText('Klon IMEI tespit edildi')).toBe('cloned_or_blacklisted');
     expect(classifyBtkResultText('IMEI Numarası giriniz')).toBeNull();
+  });
+});
+
+describe('automatic checklist verdicts from APK measurements', () => {
+  const base = {
+    amoledPass: null, touchPass: null, sensorsPass: null, audioPass: null, micVerdict: null,
+    keysVibPass: null, cameraTorchPass: null, bodySealPass: null, touchGridPassed: false,
+    maxTouchPoints: 0, proximityPassed: false, lightPassed: false, gyroPassed: false,
+    micPassed: false, volumeUpPressed: false, volumeDownPressed: false, vibrationTriggered: false,
+    barometerSealPassed: false,
+  } as never as import('../shared/types').CompanionApkTelemetry;
+
+  it('passes audio, mic, keys and camera items from automatic evidence', () => {
+    const t = {
+      ...base,
+      acousticLoopbackPassed: true,
+      earpieceAutoPassed: true,
+      topMicAutoPassed: true,
+      vibrationAutoVerified: true,
+      volumeUpPressed: true,
+      volumeDownPressed: true,
+      cameraLiveOpenPassed: true,
+      torchAutoVerified: true,
+    };
+    expect(resolveApkVerdictForItem('earpiece-speaker', t)).toBe(true);
+    expect(resolveApkVerdictForItem('microphone-db', t)).toBe(true);
+    expect(resolveApkVerdictForItem('buttons-vibration', t)).toBe(true);
+    expect(resolveApkVerdictForItem('camera-torch-imei', t)).toBe(true);
+    // visual-only items never auto-pass
+    expect(resolveApkVerdictForItem('amoled-black-burnin', t)).toBeNull();
+  });
+
+  it('never marks an item faulty from a failed automatic measurement alone', () => {
+    const t = {
+      ...base,
+      acousticLoopbackPassed: false,
+      earpieceAutoPassed: false,
+      topMicAutoPassed: false,
+      cameraLiveOpenPassed: false,
+      torchAutoVerified: false,
+    };
+    for (const id of ['earpiece-speaker', 'microphone-db', 'camera-torch-imei']) {
+      expect(resolveApkVerdictForItem(id, t)).toBeNull();
+    }
+  });
+
+  it("lets the user's own verdict on the phone win", () => {
+    const t = { ...base, audioPass: false, acousticLoopbackPassed: true, earpieceAutoPassed: true };
+    expect(resolveApkVerdictForItem('earpiece-speaker', t)).toBe(false);
   });
 });

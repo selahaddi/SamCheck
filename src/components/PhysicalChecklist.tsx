@@ -19,6 +19,7 @@ import {
   PhysicalCheckItem,
 } from '../shared/types';
 import { triggerForcedHardwareTest } from '../lib/bridge';
+import { HUMAN_ONLY_ITEM_HINTS } from '../shared/apkVerdicts';
 
 interface PhysicalChecklistProps {
   items: PhysicalCheckItem[];
@@ -214,6 +215,31 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
               {apkBannerMsg.text}
             </div>
           )}
+          {!isDemo && apkTelemetry?.autoStressRunning && apkTelemetry.autoStressStage && (
+            <div className="forced-feedback fb-warn">
+              <strong>Telefonda şu an:</strong> {apkTelemetry.autoStressStage}
+            </div>
+          )}
+          {!isDemo && apkTelemetry?.autoStressCompleted && !apkTelemetry.autoStressRunning && (() => {
+            const left = items.filter((i) => i.status === 'unchecked');
+            if (left.length === 0) {
+              return (
+                <div className="forced-feedback fb-ok">
+                  Tüm kontroller tamamlandı. Otomatik ölçülenler kendiliğinden işaretlendi.
+                </div>
+              );
+            }
+            return (
+              <div className="forced-feedback fb-warn">
+                <strong>Otomatik test bitti. Elle bakmanız gereken {left.length} madde kaldı:</strong>
+                <ul style={{ margin: '6px 0 0 18px' }}>
+                  {left.map((i) => (
+                    <li key={i.id}>{HUMAN_ONLY_ITEM_HINTS[i.id] ?? i.label}</li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })()}
         </div>
 
         <div className="apk-control-buttons">

@@ -172,6 +172,12 @@ export function ingestApkTelemetryPayload(
       acousticToneSnrDb: typeof p.acousticToneSnrDb === 'number' ? p.acousticToneSnrDb : undefined,
       vibrationAutoVerified:
         typeof p.vibrationAutoVerified === 'boolean' ? p.vibrationAutoVerified : null,
+      earpieceAutoPassed: typeof p.earpieceAutoPassed === 'boolean' ? p.earpieceAutoPassed : null,
+      earpieceToneSnrDb: typeof p.earpieceToneSnrDb === 'number' ? p.earpieceToneSnrDb : undefined,
+      topMicAutoPassed: typeof p.topMicAutoPassed === 'boolean' ? p.topMicAutoPassed : null,
+      topMicToneSnrDb: typeof p.topMicToneSnrDb === 'number' ? p.topMicToneSnrDb : undefined,
+      torchAutoVerified: typeof p.torchAutoVerified === 'boolean' ? p.torchAutoVerified : null,
+      guidedStageDone: p.guidedStageDone === true,
       vibrationAccelPeak:
         typeof p.vibrationAccelPeak === 'number' ? p.vibrationAccelPeak : undefined,
       cameraLiveOpenPassed:

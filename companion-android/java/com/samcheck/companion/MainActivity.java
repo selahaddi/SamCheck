@@ -192,6 +192,13 @@ public class MainActivity extends Activity implements SensorEventListener {
     private volatile double ramBandwidthMbps = 0.0;
     private Boolean ramIntegrityOk = null;
     private Boolean acousticLoopbackPassed = null;
+    // Automatic earpiece / top-microphone / torch checks and the guided (self-detecting) stage
+    private volatile Boolean earpieceAutoPassed = null;
+    private volatile double earpieceToneSnrDb = 0.0;
+    private volatile Boolean topMicAutoPassed = null;
+    private volatile double topMicToneSnrDb = 0.0;
+    private volatile Boolean torchAutoVerified = null;
+    private volatile boolean guidedStageDone = false;
     private volatile double acousticToneSnrDb = 0.0;
     private Boolean vibrationAutoVerified = null;
     private volatile float vibrationAccelPeak = 0f;
@@ -217,19 +224,19 @@ public class MainActivity extends Activity implements SensorEventListener {
     private boolean hasProximity = false;
     private boolean sawProximityNear = false;
     private boolean sawProximityFar = false;
-    private boolean proximityPassed = false;
+    private volatile boolean proximityPassed = false;
     private float currentProximityCm = -1f;
 
     private boolean hasLight = false;
     private float minLux = Float.MAX_VALUE;
     private float maxLux = 0f;
     private float currentLux = -1f;
-    private boolean lightPassed = false;
+    private volatile boolean lightPassed = false;
 
     private boolean hasGyro = false;
-    private boolean gyroPassed = false;
+    private volatile boolean gyroPassed = false;
     private boolean hasAccel = false;
-    private boolean accelPassed = false;
+    private volatile boolean accelPassed = false;
     private Boolean sensorsVerdict = null;
 
     // 4. Earpiece & Loudspeaker
@@ -245,8 +252,8 @@ public class MainActivity extends Activity implements SensorEventListener {
     private Boolean micVerdict = null;
 
     // 6. Physical Volume Keys & Vibration
-    private boolean volumeUpPressed = false;
-    private boolean volumeDownPressed = false;
+    private volatile boolean volumeUpPressed = false;
+    private volatile boolean volumeDownPressed = false;
     private boolean vibrationTriggered = false;
     private Boolean keysVibVerdict = null;
 
@@ -263,7 +270,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private float baselineHpa = -1f;
     private float currentHpa = -1f;
     private float maxDeltaHpa = 0f;
-    private boolean barometerSealAutoPassed = false;
+    private volatile boolean barometerSealAutoPassed = false;
     private Boolean bodySealVerdict = null;
 
     // Sync indicator
@@ -464,6 +471,12 @@ public class MainActivity extends Activity implements SensorEventListener {
         ramIntegrityOk = null;
         acousticLoopbackPassed = null;
         acousticToneSnrDb = 0.0;
+        earpieceAutoPassed = null;
+        earpieceToneSnrDb = 0.0;
+        topMicAutoPassed = null;
+        topMicToneSnrDb = 0.0;
+        torchAutoVerified = null;
+        guidedStageDone = false;
         vibrationAutoVerified = null;
         vibrationAccelPeak = 0f;
         cameraLiveOpenPassed = null;
@@ -1950,6 +1963,228 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
     }
 
+    /**
+     * Plays a two-tone signal on the earpiece (call speaker) or the loudspeaker and records it with
+     * the given microphone. Returns {snrDb, levelDb}, or null when it could not be measured.
+     */
+    private double[] playAndMeasureTone(boolean earpiece, int audioSource, double fA, double fB) {
+        if (audioManager == null) return null;
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return null;
+        }
+        final int stream = earpiece ? AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC;
+        int prevMode = audioManager.getMode();
+        boolean prevSpeaker = audioManager.isSpeakerphoneOn();
+        int prevVol = audioManager.getStreamVolume(stream);
+        AudioTrack track = null;
+        AudioRecord rec = null;
+        try {
+            int outRate = 24000;
+            int outSamples = (outRate * 1400) / 1000;
+            short[] outPcm = new short[outSamples];
+            for (int i = 0; i < outSamples; i++) {
+                double v = 0.55 * Math.sin(2.0 * Math.PI * i * fA / outRate)
+                        + 0.45 * Math.sin(2.0 * Math.PI * i * fB / outRate);
+                outPcm[i] = (short) (v * 26000);
+            }
+            if (earpiece) {
+                audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                audioManager.setSpeakerphoneOn(false);
+            } else {
+                audioManager.setMode(AudioManager.MODE_NORMAL);
+                audioManager.setSpeakerphoneOn(true);
+            }
+            int maxVol = audioManager.getStreamMaxVolume(stream);
+            audioManager.setStreamVolume(stream, earpiece ? maxVol : Math.max(1, (maxVol * 4) / 5), 0);
+
+            track = new AudioTrack(
+                    new AudioAttributes.Builder()
+                            .setUsage(earpiece ? AudioAttributes.USAGE_VOICE_COMMUNICATION : AudioAttributes.USAGE_MEDIA)
+                            .setContentType(earpiece ? AudioAttributes.CONTENT_TYPE_SPEECH : AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build(),
+                    new AudioFormat.Builder()
+                            .setSampleRate(outRate)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build(),
+                    outPcm.length * 2,
+                    AudioTrack.MODE_STATIC,
+                    AudioManager.AUDIO_SESSION_ID_GENERATE);
+            track.write(outPcm, 0, outPcm.length);
+
+            int inRate = 16000;
+            int minBuf = AudioRecord.getMinBufferSize(inRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuf <= 0) minBuf = 4096;
+            rec = new AudioRecord(audioSource, inRate, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf * 2, inRate * 2));
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) return null;
+
+            short[] captured = new short[inRate + inRate / 4];
+            track.play();
+            rec.startRecording();
+            int offset = 0;
+            long deadline = System.currentTimeMillis() + 1350;
+            while (offset < captured.length && System.currentTimeMillis() < deadline) {
+                int r = rec.read(captured, offset, Math.min(2048, captured.length - offset));
+                if (r > 0) offset += r;
+                else break;
+            }
+            rec.stop();
+            if (offset <= 2048) return null;
+
+            int startIdx = Math.min(offset / 4, 3200);
+            int winLen = offset - startIdx;
+            short[] slice = new short[winLen];
+            double sumSq = 0;
+            for (int i = 0; i < winLen; i++) {
+                slice[i] = captured[startIdx + i];
+                sumSq += (double) slice[i] * slice[i];
+            }
+            double rms = Math.sqrt(sumSq / winLen);
+            double db = rms > 1 ? 20.0 * Math.log10(rms) : 0.0;
+            double sig = computeGoertzelMagnitude(slice, winLen, inRate, fA)
+                    + computeGoertzelMagnitude(slice, winLen, inRate, fB);
+            double noise = computeGoertzelMagnitude(slice, winLen, inRate, fA * 1.37)
+                    + computeGoertzelMagnitude(slice, winLen, inRate, fB * 1.23) + 1.0;
+            double snrDb = 20.0 * Math.log10(sig / noise);
+            return new double[]{Math.round(snrDb * 10.0) / 10.0, Math.round(db * 10.0) / 10.0};
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try {
+                if (rec != null) rec.release();
+            } catch (Exception ignored) {
+            }
+            try {
+                if (track != null) {
+                    track.stop();
+                    track.release();
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                audioManager.setStreamVolume(stream, prevVol, 0);
+                audioManager.setSpeakerphoneOn(prevSpeaker);
+                audioManager.setMode(prevMode);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** Earpiece heard by the top mic (CAMCORDER source on Samsung) and loudspeaker heard by the top mic. */
+    private void runAutoEarpieceTopMicStage() {
+        double[] top = playAndMeasureTone(false, MediaRecorder.AudioSource.CAMCORDER, 1200.0, 2400.0);
+        if (top != null) {
+            topMicToneSnrDb = top[0];
+            topMicAutoPassed = top[0] >= 5.5 && top[1] >= 40.0;
+        }
+        double[] ear = playAndMeasureTone(true, MediaRecorder.AudioSource.CAMCORDER, 900.0, 1800.0);
+        if (ear == null || ear[0] < 6.0) {
+            // second chance with the main microphone (some models route CAMCORDER oddly in call mode)
+            double[] ear2 = playAndMeasureTone(true, MediaRecorder.AudioSource.MIC, 900.0, 1800.0);
+            if (ear2 != null && (ear == null || ear2[0] > ear[0])) ear = ear2;
+        }
+        if (ear != null) {
+            earpieceToneSnrDb = ear[0];
+            earpieceAutoPassed = ear[0] >= 6.0;
+            if (Boolean.TRUE.equals(earpieceAutoPassed)) earpiecePlayed = true;
+        }
+    }
+
+    /** Turns the rear torch on and waits for the camera service to confirm it really switched on. */
+    private void runAutoTorchVerifyStage() {
+        if (cameraManager == null || rearTorchCameraId == null) {
+            torchAutoVerified = null;
+            return;
+        }
+        final String id = rearTorchCameraId;
+        final CountDownLatch on = new CountDownLatch(1);
+        CameraManager.TorchCallback cb = new CameraManager.TorchCallback() {
+            @Override
+            public void onTorchModeChanged(String cameraId, boolean enabled) {
+                if (id.equals(cameraId) && enabled) on.countDown();
+            }
+        };
+        try {
+            cameraManager.registerTorchCallback(cb, mainHandler);
+            cameraManager.setTorchMode(id, true);
+            torchTested = true;
+            torchAutoVerified = on.await(2000, TimeUnit.MILLISECONDS);
+            Thread.sleep(500);
+        } catch (Exception e) {
+            torchAutoVerified = false;
+        } finally {
+            try {
+                cameraManager.setTorchMode(id, false);
+            } catch (Exception ignored) {
+            }
+            try {
+                cameraManager.unregisterTorchCallback(cb);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private interface Condition {
+        boolean met();
+    }
+
+    /** Shows a prompt with a countdown and a short vibration; returns as soon as the phone detects it. */
+    private boolean waitForGuidedAction(Condition cond, int seconds, int progress, String promptFormat)
+            throws InterruptedException {
+        if (cond.met()) return true;
+        try {
+            if (vibrator != null && vibrator.hasVibrator()) {
+                vibrator.vibrate(VibrationEffect.createOneShot(120, 200));
+            }
+        } catch (Exception ignored) {
+        }
+        for (int t = seconds * 4; t > 0; t--) {
+            if (cond.met()) {
+                updateStressProgress(progress, "✓ Algılandı");
+                Thread.sleep(500);
+                return true;
+            }
+            if (t % 4 == 0) updateStressProgress(progress, String.format(Locale.US, promptFormat, t / 4));
+            Thread.sleep(250);
+        }
+        return cond.met();
+    }
+
+    /**
+     * Stage 7: instead of "Sağlam / Kusurlu" buttons the phone asks for one action at a time and
+     * detects it with its own sensors. A timeout leaves the item for a manual check (never "faulty").
+     */
+    private void runGuidedInteractiveStage() throws InterruptedException {
+        waitForGuidedAction(() -> volumeUpPressed, 12, 95,
+                "7/7 • Yan taraftaki SES AÇMA (+) tuşuna bir kez basın (%d sn)");
+        waitForGuidedAction(() -> volumeDownPressed, 12, 95,
+                "7/7 • Şimdi SES KISMA (−) tuşuna bir kez basın (%d sn)");
+        if (volumeUpPressed && volumeDownPressed && Boolean.TRUE.equals(vibrationAutoVerified)
+                && keysVibVerdict == null) {
+            keysVibVerdict = true;
+        }
+        if (hasProximity) {
+            waitForGuidedAction(() -> proximityPassed, 12, 96,
+                    "7/7 • Elinizi ekranın ÜST kısmına (ön kameraya) yaklaştırın, 1 sn sonra çekin (%d sn)");
+        }
+        if (hasLight) {
+            waitForGuidedAction(() -> lightPassed, 10, 96,
+                    "7/7 • Ekranın üst kısmını avucunuzla tamamen KAPATIN, sonra açın (%d sn)");
+        }
+        if (hasGyro) {
+            waitForGuidedAction(() -> gyroPassed, 10, 97,
+                    "7/7 • Telefonu elinize alıp hafifçe sağa-sola ÇEVİRİN (%d sn)");
+        }
+        if (hasBarometer && !barometerSealAutoPassed) {
+            mainHandler.post(this::resetBarometerBaseline);
+            Thread.sleep(500);
+            waitForGuidedAction(() -> barometerSealAutoPassed, 12, 98,
+                    "7/7 • Ekranı ve arka kapağı iki parmakla 2-3 sn hafifçe SIKIN (%d sn)");
+        }
+        guidedStageDone = true;
+    }
+
     private static String integrityLabel(Boolean ok) {
         if (ok == null) return "Ölçülemedi";
         return ok ? "Sağlam" : "HATA!";
@@ -2073,23 +2308,28 @@ public class MainActivity extends Activity implements SensorEventListener {
             float prevScreenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
             try {
                 // 1. Live Camera2 hardware open probe
-                updateStressProgress(10, "1/6 • Kamera modülleri (Camera2) canlı açılıyor...");
+                updateStressProgress(10, "1/7 • Kamera modülleri (Camera2) canlı açılıyor...");
                 runAutoCameraLiveOpenStage();
 
                 // 2. Vibration <-> Accelerometer cross-verification
-                updateStressProgress(24, "2/6 • Titreşim motoru ivmeölçerle doğrulanıyor...");
+                updateStressProgress(24, "2/7 • Titreşim motoru ivmeölçerle doğrulanıyor...");
                 runAutoVibrationAccelStage();
 
                 // 3. Acoustic Speaker <-> Mic Goertzel Loopback
-                updateStressProgress(38, "3/6 • Hoparlör ↔ Mikrofon akustik döngü (1k+2k Hz)...");
+                updateStressProgress(38, "3/7 • Hoparlör ↔ Mikrofon akustik döngü (1k+2k Hz)...");
                 runAutoAcousticLoopbackStage();
 
+                // 3b. Top earpiece -> top mic, loudspeaker -> top mic, rear torch confirmation
+                updateStressProgress(44, "3/7 • Üst ahize, üst mikrofon ve arka fener otomatik kontrol ediliyor...");
+                runAutoEarpieceTopMicStage();
+                runAutoTorchVerifyStage();
+
                 // 4. 16 MB RAM bit integrity & bandwidth
-                updateStressProgress(52, "4/6 • 16 MB RAM bellek hızı ve bit bütünlüğü testi...");
+                updateStressProgress(52, "4/7 • 16 MB RAM bellek hızı ve bit bütünlüğü testi...");
                 runAutoRamStressStage();
 
                 // 5. 32 MB UFS/eMMC NAND write/read & integrity
-                updateStressProgress(66, "5/6 • 32 MB Depolama (UFS/NAND) hız ve bütünlük testi...");
+                updateStressProgress(66, "5/7 • 32 MB Depolama (UFS/NAND) hız ve bütünlük testi...");
                 runAutoStorageBenchStage();
 
                 // 6. 10-second Max Load CPU + 100% Brightness + Torch + Voltage Sag
@@ -2099,7 +2339,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                 if (plugSnap[3] == 1) {
                     for (int w = 30; w > 0 && readBatterySnapshot()[3] == 1; w--) {
                         updateStressProgress(70, String.format(Locale.US,
-                                "6/6 • ADIM 1: USB kablosunu ŞİMDİ ÇIKARIN (%d sn). Telefon \"TAKIN\" diyene kadar çıkarılmış bırakın (yaklaşık 20 sn). Çıkarmazsanız test şarjdayken yapılır.", w));
+                                "6/7 • ADIM 1: USB kablosunu ŞİMDİ ÇIKARIN (%d sn). Telefon \"TAKIN\" diyene kadar çıkarılmış bırakın (yaklaşık 20 sn). Çıkarmazsanız test şarjdayken yapılır.", w));
                         Thread.sleep(1000);
                     }
                 }
@@ -2177,10 +2417,10 @@ public class MainActivity extends Activity implements SensorEventListener {
                     updateStressProgress(72 + ((sec + 1) * 20) / loadSecs,
                             Boolean.TRUE.equals(stressOnBattery)
                                     ? String.format(Locale.US,
-                                    "6/6 • ADIM 2: Kablo ÇIKARILMIŞ kalsın — pil yük altında ölçülüyor, %d sn kaldı (Δ%d mV, %.1f °C)",
+                                    "6/7 • ADIM 2: Kablo ÇIKARILMIŞ kalsın — pil yük altında ölçülüyor, %d sn kaldı (Δ%d mV, %.1f °C)",
                                     loadSecs - sec - 1, stressVoltSagMv, stressPeakTempC)
                                     : String.format(Locale.US,
-                                    "6/6 • Tam Yük CPU + Flaş + Ekran (%d/%d sn) — Δ%d mV, %.1f °C",
+                                    "6/7 • Tam Yük CPU + Flaş + Ekran (%d/%d sn) — Δ%d mV, %.1f °C",
                                     sec + 1, loadSecs, stressVoltSagMv, stressPeakTempC));
                 }
                 keepBurning.set(false);
@@ -2223,7 +2463,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                             break;
                         }
                         updateStressProgress(98, String.format(Locale.US,
-                                "6/6 • ADIM 3: Ölçüm bitti — USB kablosunu ŞİMDİ TEKRAR TAKIN (%d sn)", w));
+                                "6/7 • ADIM 3: Ölçüm bitti — USB kablosunu ŞİMDİ TEKRAR TAKIN (%d sn)", w));
                         Thread.sleep(1000);
                     }
                     updateStressProgress(99, replugged
@@ -2231,6 +2471,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                             : "Kablo takılmadı — kabloyu taktığınızda sonuçlar bilgisayara otomatik aktarılacak.");
                     if (replugged) Thread.sleep(1500);
                 }
+
+                // 7. Guided checks: the phone asks for one simple action and detects it itself
+                runGuidedInteractiveStage();
             } catch (Exception ignored) {
             } finally {
                 mainHandler.post(() -> {
@@ -2355,6 +2598,12 @@ public class MainActivity extends Activity implements SensorEventListener {
             if (!cameraLiveError.isEmpty()) json.put("cameraLiveError", cameraLiveError);
             if (stressOnBattery != null) json.put("stressOnBattery", stressOnBattery.booleanValue());
             json.put("stressPeakDrawMa", stressPeakDrawMa);
+            if (earpieceAutoPassed != null) json.put("earpieceAutoPassed", earpieceAutoPassed.booleanValue());
+            json.put("earpieceToneSnrDb", earpieceToneSnrDb);
+            if (topMicAutoPassed != null) json.put("topMicAutoPassed", topMicAutoPassed.booleanValue());
+            json.put("topMicToneSnrDb", topMicToneSnrDb);
+            if (torchAutoVerified != null) json.put("torchAutoVerified", torchAutoVerified.booleanValue());
+            json.put("guidedStageDone", guidedStageDone);
             if (!stressVoltSource.isEmpty()) json.put("stressVoltSource", stressVoltSource);
             json.put("stressVoltChanges", stressVoltDistinct);
             JSONArray cur = new JSONArray();
@@ -2450,12 +2699,12 @@ public class MainActivity extends Activity implements SensorEventListener {
                 "#000000", "#FFFFFF", "#1A1A1A", "#FF0000", "#00FF00", "#0000FF"
         };
         private final String[] titles = {
-                "1/6 • SAF SİYAH — Yan Sanayi LCD Arka Işık Kontrolü",
-                "2/6 • SAF BEYAZ (%100) — AMOLED Hayalet / Durum Çubuğu Yanığı",
-                "3/6 • %10 KOYU GRİ — Kopya OLED Yeşillenme & Revize Toz İzi",
-                "4/6 • SAF KIRMIZI — Ölü / Takılı Piksel Kontrolü",
-                "5/6 • SAF YEŞİL — Homojenlik Kontrolü",
-                "6/6 • SAF MAVİ — Mavi AMOLED Yıpranma Kontrolü"
+                "1/7 • SAF SİYAH — Yan Sanayi LCD Arka Işık Kontrolü",
+                "2/7 • SAF BEYAZ (%100) — AMOLED Hayalet / Durum Çubuğu Yanığı",
+                "3/7 • %10 KOYU GRİ — Kopya OLED Yeşillenme & Revize Toz İzi",
+                "4/7 • SAF KIRMIZI — Ölü / Takılı Piksel Kontrolü",
+                "5/7 • SAF YEŞİL — Homojenlik Kontrolü",
+                "6/7 • SAF MAVİ — Mavi AMOLED Yıpranma Kontrolü"
         };
         private final String[] hints = {
                 "Karanlıkta kenarlardan gri ışık sızıyorsa YAN SANAYİ LCD ekrandır! Orijinal AMOLED zifiri siyah kalır. Sonraki renk için boş alana dokunun.",

@@ -26,6 +26,7 @@ import {
 } from './shared/types';
 import { createDemoReport, DEMO_SCENARIOS } from './shared/demoDevices';
 import { DEFAULT_PHYSICAL_CHECKS } from './shared/physicalChecklistData';
+import { resolveApkVerdictForItem } from './shared/apkVerdicts';
 import { recomputeReportWithPhysicalChecks } from './shared/riskEngine';
 import {
   openIntegratedEdevletWindow,
@@ -78,39 +79,6 @@ function saveHistoryToStorage(entries: SavedInspectionHistoryEntry[]): void {
     );
   } catch {
     // ignore storage quota errors
-  }
-}
-
-function resolveApkVerdictForItem(
-  itemId: string,
-  tele: CompanionApkTelemetry
-): boolean | null {
-  switch (itemId) {
-    case 'amoled-black-burnin':
-      return tele.amoledPass;
-    case 'multitouch-edge':
-      if (tele.touchPass !== null) return tele.touchPass;
-      return tele.touchGridPassed && tele.maxTouchPoints >= 5 ? true : null;
-    case 'proximity-light-sensors':
-      if (tele.sensorsPass !== null) return tele.sensorsPass;
-      return tele.proximityPassed && (tele.lightPassed || tele.gyroPassed) ? true : null;
-    case 'earpiece-speaker':
-      return tele.audioPass;
-    case 'microphone-db':
-      if (tele.micVerdict !== null) return tele.micVerdict;
-      return tele.micPassed ? true : null;
-    case 'buttons-vibration':
-      if (tele.keysVibPass !== null) return tele.keysVibPass;
-      return tele.volumeUpPressed && tele.volumeDownPressed && tele.vibrationTriggered
-        ? true
-        : null;
-    case 'camera-torch-imei':
-      return tele.cameraTorchPass;
-    case 'body-chin-barometer':
-      if (tele.bodySealPass !== null) return tele.bodySealPass;
-      return tele.barometerSealPassed ? true : null;
-    default:
-      return null;
   }
 }
 
