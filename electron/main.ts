@@ -9,7 +9,7 @@ import {
   scanInstalledPackages,
 } from './adbService';
 import { ForcedTestActionType, ToolboxActionType } from '../src/shared/types';
-import { EDEVLET_IMEI_URL } from '../src/shared/riskEngine';
+import { classifyBtkResultText, EDEVLET_IMEI_URL } from '../src/shared/riskEngine';
 
 let mainWindow: BrowserWindow | null = null;
 let edevletWindow: BrowserWindow | null = null;
@@ -157,6 +157,51 @@ ipcMain.handle(
   }
 );
 
+let edevletImei = '';
+
+/** Writes the IMEI into the official form field (#txtImei). The user still solves the captcha. */
+async function fillEdevletImei(win: BrowserWindow): Promise<void> {
+  if (!/^\d{15}$/.test(edevletImei) || win.isDestroyed()) return;
+  const imeiLiteral = JSON.stringify(edevletImei);
+  await win.webContents
+    .executeJavaScript(
+      `(() => { const el = document.getElementById('txtImei'); if (!el || el.value) return false;
+        el.value = ${imeiLiteral}; el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`,
+      true
+    )
+    .catch(() => false);
+}
+
+/**
+ * After each page load: fill the IMEI on the form page; on the result page read the visible
+ * text and hand it to the app, which suggests the BTK status (the user can still change it).
+ */
+function wireEdevletAutomation(win: BrowserWindow): void {
+  win.webContents.on('did-finish-load', async () => {
+    if (win.isDestroyed()) return;
+    const url = win.webContents.getURL();
+    if (!isAllowedEdevletUrl(url) || !url.includes('imei-sorgulama')) return;
+    await fillEdevletImei(win);
+    if (!url.includes('submit')) return;
+    const text: string = await win.webContents
+      .executeJavaScript(
+        `(() => { const box = document.querySelector('.resultContainer, .serviceResult, #contentStart, main, .content') || document.body;
+          return (box.innerText || '').slice(0, 4000); })()`,
+        true
+      )
+      .catch(() => '');
+    if (!text || !mainWindow || mainWindow.isDestroyed()) return;
+    const digits = text.replace(/\D/g, '');
+    const status = classifyBtkResultText(text);
+    mainWindow.webContents.send('samcheck:edevlet-result', {
+      status,
+      imei: edevletImei && digits.includes(edevletImei.slice(0, 14)) ? edevletImei : null,
+      excerpt: text.replace(/\s+/g, ' ').trim().slice(0, 400),
+    });
+  });
+}
+
 ipcMain.handle('samcheck:open-edevlet-window', async (_event, imei?: string) => {
   const cleanedImei = (imei || '').replace(/\D/g, '').slice(0, 15);
   if (cleanedImei) {
@@ -164,6 +209,8 @@ ipcMain.handle('samcheck:open-edevlet-window', async (_event, imei?: string) => 
   }
 
   if (edevletWindow && !edevletWindow.isDestroyed()) {
+    edevletImei = cleanedImei;
+    if (cleanedImei) void fillEdevletImei(edevletWindow);
     edevletWindow.focus();
     edevletWindow.setTitle(
       cleanedImei
@@ -189,6 +236,8 @@ ipcMain.handle('samcheck:open-edevlet-window', async (_event, imei?: string) => 
   });
 
   edevletWindow.loadURL(EDEVLET_IMEI_URL);
+  edevletImei = cleanedImei;
+  wireEdevletAutomation(edevletWindow);
   edevletWindow.on('closed', () => {
     edevletWindow = null;
   });

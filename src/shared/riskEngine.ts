@@ -26,6 +26,27 @@ export const BTK_STATUS_LABELS: Record<BtkVerificationStatus, string> = {
   cloned_or_blacklisted: 'Klonlanmış / Çalıntı / İptal!',
 };
 
+/**
+ * Maps the text shown on the e-Devlet / BTK IMEI result page to a status.
+ * Order matters: "kayıtlı değil" contains "kayıtlı", clone/stolen wins over everything.
+ * Returns null when the page does not look like a result (e.g. still on the form / captcha).
+ */
+export function classifyBtkResultText(rawText: string): BtkVerificationStatus | null {
+  const t = (rawText || '')
+    .toLocaleLowerCase('tr-TR')
+    .replace(/\s+/g, ' ');
+  if (!t.trim()) return null;
+  if (/klon|çalıntı|kayıp|kaçak|kara ?liste|iptal edil|kapatıl|bloke/.test(t)) {
+    return 'cloned_or_blacklisted';
+  }
+  if (/kayıtsız|kayıt ?dışı|kayıtlı değil|kayıtlı olmayan|kaydı bulunama|kayıt bulunama/.test(t)) {
+    return 'unregistered';
+  }
+  if (/yolcu beraberi|pasaport/.test(t)) return 'registered_passport';
+  if (/(ithalat|üretim|imalat)[^.]{0,80}kayıt|kayıtlı|kayıt edil/.test(t)) return 'registered_tr';
+  return null;
+}
+
 const CRITICAL_PHYSICAL_IDS = new Set([
   'amoled-black-burnin',
   'multitouch-edge',

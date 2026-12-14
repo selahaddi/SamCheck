@@ -24,6 +24,13 @@ export interface SamCheckElectronApi {
     suggestedFileName: string
   ) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
   printReport: () => Promise<void>;
+  onEdevletResult: (cb: (r: EdevletResultEvent) => void) => () => void;
+}
+
+export interface EdevletResultEvent {
+  status: string | null;
+  imei: string | null;
+  excerpt: string;
 }
 
 const api: SamCheckElectronApi = {
@@ -42,6 +49,13 @@ const api: SamCheckElectronApi = {
   exportReportPdf: (suggestedFileName: string) =>
     ipcRenderer.invoke('samcheck:export-pdf', suggestedFileName),
   printReport: () => ipcRenderer.invoke('samcheck:print-report'),
+  onEdevletResult: (cb) => {
+    const listener = (_e: unknown, payload: EdevletResultEvent) => cb(payload);
+    ipcRenderer.on('samcheck:edevlet-result', listener);
+    return () => {
+      ipcRenderer.removeListener('samcheck:edevlet-result', listener);
+    };
+  },
 };
 
 contextBridge.exposeInMainWorld('samcheck', api);

@@ -8,6 +8,7 @@ import {
   validateImeiLuhn,
 } from '../shared/samsungDatabase';
 import {
+  classifyBtkResultText,
   EDEVLET_IMEI_URL,
   evaluateDeviceRisks,
   recomputeReportWithPhysicalChecks,
@@ -672,5 +673,17 @@ describe('SamCheck v3.2 hardware attestation & on-battery stress rules', () => {
     expect(onCharger.findings.some((f) => f.id === 'apk-stress-on-charger')).toBe(true);
     const onBattery = recomputeReportWithPhysicalChecks(clean, ALL_PASSED_CHECKS, { ...tele, stressOnBattery: true });
     expect(onBattery.findings.some((f) => f.id === 'apk-stress-voltage-sag')).toBe(true);
+  });
+});
+
+describe('e-Devlet IMEI result text classifier', () => {
+  it('maps official wording to BTK statuses', () => {
+    expect(classifyBtkResultText('IMEI numarası ithalat yoluyla kayıt edilmiştir.')).toBe('registered_tr');
+    expect(classifyBtkResultText('Yolcu beraberi (pasaport) ile kayıtlıdır')).toBe('registered_passport');
+    expect(classifyBtkResultText('Bu IMEI numarası kayıtlı değildir')).toBe('unregistered');
+    expect(classifyBtkResultText('KAYITSIZ IMEI')).toBe('unregistered');
+    expect(classifyBtkResultText('Kayıp/çalıntı nedeniyle kapatılmıştır')).toBe('cloned_or_blacklisted');
+    expect(classifyBtkResultText('Klon IMEI tespit edildi')).toBe('cloned_or_blacklisted');
+    expect(classifyBtkResultText('IMEI Numarası giriniz')).toBeNull();
   });
 });

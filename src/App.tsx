@@ -27,7 +27,12 @@ import {
 import { createDemoReport, DEMO_SCENARIOS } from './shared/demoDevices';
 import { DEFAULT_PHYSICAL_CHECKS } from './shared/physicalChecklistData';
 import { recomputeReportWithPhysicalChecks } from './shared/riskEngine';
-import { openIntegratedEdevletWindow, pollSamsungDevice, scanPhonePackages } from './lib/bridge';
+import {
+  openIntegratedEdevletWindow,
+  pollSamsungDevice,
+  scanPhonePackages,
+  subscribeEdevletResults,
+} from './lib/bridge';
 import { ConnectionGuide } from './components/ConnectionGuide';
 import { Dashboard } from './components/Dashboard';
 import { VerificationReportView } from './components/VerificationReportView';
@@ -247,6 +252,18 @@ export const App: React.FC = () => {
       }
     },
     [handleScanPackages]
+  );
+
+  // Result read from the e-Devlet window: pre-select the BTK status (the user can still change it).
+  // Only applied when the page shows one of this phone's IMEIs, so a different query never leaks in.
+  useEffect(
+    () =>
+      subscribeEdevletResults((res) => {
+        if (!res.status || !res.imei) return;
+        if (res.imei !== imei1 && res.imei !== imei2) return;
+        setBtkStatus(res.status);
+      }),
+    [imei1, imei2]
   );
 
   // Non-overlapping recursive polling loop

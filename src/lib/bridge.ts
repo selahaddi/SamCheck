@@ -1,5 +1,6 @@
 import {
   AdbPollState,
+  BtkVerificationStatus,
   DeviceScreenshotResult,
   ForcedActionResult,
   ForcedTestActionType,
@@ -24,6 +25,19 @@ export interface WindowSamCheckApi {
     suggestedFileName: string
   ) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
   printReport: () => Promise<void>;
+  onEdevletResult?: (cb: (r: EdevletResultEvent) => void) => () => void;
+}
+
+export interface EdevletResultEvent {
+  status: BtkVerificationStatus | null;
+  imei: string | null;
+  excerpt: string;
+}
+
+/** Subscribes to results read from the e-Devlet window; returns an unsubscribe function. */
+export function subscribeEdevletResults(cb: (r: EdevletResultEvent) => void): () => void {
+  if (window.samcheck?.onEdevletResult) return window.samcheck.onEdevletResult(cb);
+  return () => {};
 }
 
 declare global {
