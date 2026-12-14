@@ -1614,7 +1614,10 @@ public class MainActivity extends Activity implements SensorEventListener {
                         okMark(torchAutoVerified), okMark(vibrationAutoVerified),
                         okMark(acousticLoopbackPassed), okMark(earpieceAutoPassed), okMark(topMicAutoPassed),
                         volumeUpPressed && volumeDownPressed ? "✅"
-                                : (guidedStageDone ? "algılanmadı ⚠️ (tuşlar bozuk olabilir)" : "—"),
+                                : (!guidedStageDone ? "—"
+                                        : volumeDownPressed ? "Ses + algılanmadı ⚠️ (tuş bozuk olabilir)"
+                                        : volumeUpPressed ? "Ses − algılanmadı ⚠️ (tuş bozuk olabilir)"
+                                        : "algılanmadı ⚠️ (tuşlar bozuk olabilir)"),
                         integrityLabel(ramIntegrityOk), integrityLabel(storageIntegrityOk),
                         stressVoltSagMv > 0 ? "voltaj düşüşü " + stressVoltSagMv + " mV" + (stressVoltSagMv >= 280 ? " ❌" : stressVoltSagMv >= 200 ? " ⚠️" : " ✅")
                                 : "ölçülemedi",

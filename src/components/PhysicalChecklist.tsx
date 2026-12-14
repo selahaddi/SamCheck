@@ -87,8 +87,9 @@ const STATUS_ICON: Record<MeasurementStatus, React.ReactNode> = {
 /** A warning shown on a manual item when the automatic run could not detect it. */
 function autoHintFor(itemId: string, rows: AutoMeasurement[]): string | null {
   const find = (id: string) => rows.find((r) => r.id === id);
-  if (itemId === 'buttons-vibration' && find('keys')?.status === 'missed') {
-    return 'Otomatik testte tuş basışı algılanmadı. Tuşlara basınca tepki yoksa "Kusurlu" seçin.';
+  const keys = find('keys');
+  if (itemId === 'buttons-vibration' && keys?.status === 'missed') {
+    return `Otomatik test: ${keys.detail}. Tuşa basınca tepki yoksa "Kusurlu" seçin.`;
   }
   if (itemId === 'proximity-light-sensors' && find('proximity')?.status === 'missed') {
     return 'Otomatik testte yakınlık sensörü tepki vermedi.';
