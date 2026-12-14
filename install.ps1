@@ -100,7 +100,7 @@ if (Get-Command git.exe -ErrorAction SilentlyContinue) {
         } finally {
             Pop-Location
         }
-        if (($oldRev -ne $newRev) -or (-not (Test-Path (Join-Path $AppDir 'node_modules'))) -or (-not (Test-Path (Join-Path $AppDir 'dist-electron\electron\main.js')))) {
+        if (($oldRev -ne $newRev) -or (-not (Test-Path (Join-Path $AppDir 'node_modules'))) -or (-not (Test-Path (Join-Path $AppDir 'node_modules\electron\path.txt'))) -or (-not (Test-Path (Join-Path $AppDir 'dist-electron\electron\main.js')))) {
             $needBuild = $true
         }
     }
@@ -123,6 +123,11 @@ if ($needBuild) {
     try {
         & npm.cmd install --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw "npm.cmd install basarisiz (kod: $LASTEXITCODE)" }
+        if (-not (Test-Path (Join-Path $AppDir 'node_modules\electron\path.txt'))) {
+            Write-Host '      Electron masaustu motoru indiriliyor (npm 11+ guvenlik politikasi asiliyor)...'
+            & node.exe (Join-Path $AppDir 'node_modules\electron\install.js')
+            if ($LASTEXITCODE -ne 0) { throw "Electron indirilemedi (kod: $LASTEXITCODE)" }
+        }
         & npm.cmd run build
         if ($LASTEXITCODE -ne 0) { throw "npm.cmd run build basarisiz (kod: $LASTEXITCODE)" }
     } finally {
@@ -146,6 +151,9 @@ $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if ($null -eq $userPath) { $userPath = '' }
 if ($userPath -notlike "*$BinDir*") {
     [Environment]::SetEnvironmentVariable('Path', "$BinDir;$userPath", 'User')
+}
+if ($env:Path -notlike "*$BinDir*") {
+    $env:Path = "$BinDir;$env:Path"
 }
 
 try {

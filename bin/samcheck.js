@@ -10,6 +10,15 @@ const distIndex = path.join(rootDir, 'dist', 'index.html');
 const mainJs = path.join(rootDir, 'dist-electron', 'electron', 'main.js');
 const adbServiceJs = path.join(rootDir, 'dist-electron', 'electron', 'adbService.js');
 
+function ensureElectronBinary() {
+  const electronPathTxt = path.join(rootDir, 'node_modules', 'electron', 'path.txt');
+  const electronInstallJs = path.join(rootDir, 'node_modules', 'electron', 'install.js');
+  if (!fs.existsSync(electronPathTxt) && fs.existsSync(electronInstallJs)) {
+    console.log('[SamCheck] Electron masaüstü motoru indiriliyor (ilk sefer)...');
+    execSync(`"${process.execPath}" "${electronInstallJs}"`, { cwd: rootDir, stdio: 'inherit' });
+  }
+}
+
 function ensureBuilt() {
   if (!fs.existsSync(distIndex) || !fs.existsSync(mainJs)) {
     console.log('[SamCheck] İlk çalıştırma derlemesi yapılıyor...');
@@ -105,6 +114,7 @@ if (args.includes('--cli') || args.includes('--check')) {
       process.exit(1);
     });
 } else {
+  ensureElectronBinary();
   const electronPath = require('electron');
   const electronArgs = process.platform === 'linux' ? ['--no-sandbox', rootDir] : [rootDir];
   const child = spawn(electronPath, electronArgs, {

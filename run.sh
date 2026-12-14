@@ -168,6 +168,10 @@ sync_samcheck_repo() {
   if [ "$NEED_BUILD" -eq 1 ]; then
     echo "      Uygulama bağımlılıkları kuruluyor ve derleniyor (ilk sefer ~30 sn)..."
     npm install --no-audit --no-fund
+    if [ ! -f "$APP_DIR/node_modules/electron/path.txt" ] && [ -f "$APP_DIR/node_modules/electron/install.js" ]; then
+      echo "      Electron masaüstü motoru indiriliyor..."
+      node "$APP_DIR/node_modules/electron/install.js"
+    fi
     npm run build
   else
     echo "      SamCheck zaten en güncel sürümde."
