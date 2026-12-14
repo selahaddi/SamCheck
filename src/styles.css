@@ -473,6 +473,9 @@ body {
 .guide-actions {
   margin-top: 1.4rem;
   display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
   justify-content: flex-start;
 }
 

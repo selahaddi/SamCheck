@@ -17,7 +17,6 @@
     "build:apk": "bash scripts/build-companion-apk.sh",
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "tsc -b && vite build && npm run build:electron",
-    "prepare": "npm run build",
     "start": "node bin/samcheck.js",
     "cli": "node bin/samcheck.js --cli",
     "test": "vitest run"

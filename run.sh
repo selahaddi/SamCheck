@@ -7,7 +7,7 @@ SAMCHECK_HOME="${SAMCHECK_HOME:-$HOME/.samcheck}"
 APP_DIR="$SAMCHECK_HOME/app"
 NODE_DIR="$SAMCHECK_HOME/node"
 PT_DIR="$SAMCHECK_HOME/platform-tools"
-NODE_VERSION="v20.18.1"
+NODE_VERSION="v22.12.0"
 
 OS_TYPE="$(uname -s)"
 ARCH_RAW="$(uname -m)"
@@ -168,9 +168,17 @@ sync_samcheck_repo() {
   if [ "$NEED_BUILD" -eq 1 ]; then
     echo "      Uygulama bağımlılıkları kuruluyor ve derleniyor (ilk sefer ~30 sn)..."
     npm install --no-audit --no-fund
-    if [ ! -f "$APP_DIR/node_modules/electron/path.txt" ] && [ -f "$APP_DIR/node_modules/electron/install.js" ]; then
-      echo "      Electron masaüstü motoru indiriliyor..."
-      node "$APP_DIR/node_modules/electron/install.js"
+    for esb in "$APP_DIR/node_modules/esbuild/install.js" "$APP_DIR/node_modules/vite/node_modules/esbuild/install.js"; do
+      if [ -f "$esb" ] && [ ! -f "$(dirname "$esb")/bin/esbuild" ]; then
+        node "$esb" || true
+      fi
+    done
+    if [ -f "$APP_DIR/node_modules/electron/install.js" ]; then
+      if [ ! -f "$APP_DIR/node_modules/electron/path.txt" ] || [ ! -d "$APP_DIR/node_modules/electron/dist" ]; then
+        echo "      Electron masaüstü motoru indiriliyor..."
+        rm -f "$APP_DIR/node_modules/electron/path.txt"
+        node "$APP_DIR/node_modules/electron/install.js"
+      fi
     fi
     npm run build
   else

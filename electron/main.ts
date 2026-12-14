@@ -85,6 +85,14 @@ ipcMain.handle('samcheck:export-pdf', async (event, suggestedFileName: string) =
     await fs.writeFile(result.filePath, pdfBuffer);
     return { saved: true, filePath: result.filePath };
   } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+      return {
+        saved: false,
+        error:
+          'PDF dosyası başka bir programda açık veya yazmaya kilitli. Lütfen açık PDF dosyasını kapatıp veya farklı bir dosya adı seçip tekrar deneyin.',
+      };
+    }
     return {
       saved: false,
       error: err instanceof Error ? err.message : 'PDF kaydedilemedi.',

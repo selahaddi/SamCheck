@@ -81,6 +81,20 @@ Filesystem       1K-blocks     Used Available Use% Mounted on
 `);
     expect(df.marketingCapacityGb).toBe(256);
     expect(df.usedPercent).toBe(42);
+
+    // Also verify Windows CRLF (\r\n) adb.exe output parses identically
+    const crlfProps = parseGetpropOutput(
+      '[ro.product.model]: [SM-S928B]\r\n[ro.csc.sales_code]: [TUR]\r\n[ro.boot.warranty_bit]: [0]\r\n'
+    );
+    expect(crlfProps['ro.product.model']).toBe('SM-S928B');
+    expect(crlfProps['ro.csc.sales_code']).toBe('TUR');
+
+    const crlfBat = parseBatteryDumpsys(
+      'Current Battery Service state:\r\n  USB powered: true\r\n  level: 88\r\n  temperature: 295\r\n  mSavedBatteryAsoc: 97\r\n  mSavedBatteryUsage: 14210\r\n'
+    );
+    expect(crlfBat.level).toBe(88);
+    expect(crlfBat.healthPercent).toBe(97);
+    expect(crlfBat.cycleCount).toBe(142);
   });
 
   it('verifies original FOD UID match on Galaxy A50 and detects 60Hz fake screen on 120Hz Galaxy S22', () => {

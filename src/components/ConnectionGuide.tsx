@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   Cable,
-  CheckCircle2,
+  ExternalLink,
   FlaskConical,
   RefreshCw,
   Settings,
@@ -10,6 +10,7 @@ import {
   ToggleRight,
 } from 'lucide-react';
 import { ConnectionStatus, DemoScenarioSummary } from '../shared/types';
+import { openExternalLink } from '../lib/bridge';
 
 interface ConnectionGuideProps {
   status: ConnectionStatus;
@@ -32,6 +33,8 @@ export const ConnectionGuide: React.FC<ConnectionGuideProps> = ({
 }) => {
   const isUnauthorized = status === 'unauthorized';
   const isConnecting = status === 'connecting';
+  const isWindows =
+    typeof navigator !== 'undefined' && /Win/i.test(navigator.userAgent || '');
 
   return (
     <div className="guide-wrapper">
@@ -152,6 +155,18 @@ export const ConnectionGuide: React.FC<ConnectionGuideProps> = ({
             <RefreshCw size={16} className={isPolling ? 'spin' : ''} />
             <span>Cihazı Şimdi Tara</span>
           </button>
+
+          {isWindows && (
+            <button
+              type="button"
+              className="btn btn-outline-accent"
+              onClick={() => openExternalLink('https://developer.samsung.com/android-usb-driver')}
+              title="Windows bilgisayar telefonu görmüyorsa resmi Samsung USB sürücüsünü indirin"
+            >
+              <span>Windows Samsung USB Sürücüsü (Algılanmazsa Kurun)</span>
+              <ExternalLink size={15} />
+            </button>
+          )}
         </div>
       </section>
 

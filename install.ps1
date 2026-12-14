@@ -1,8 +1,15 @@
 $ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 3072
+} catch {
+    # Modern PowerShell already uses TLS 1.2/1.3
+}
 
 $RepoUrl = 'https://github.com/selahaddi/SamCheck.git'
 $ZipUrl = 'https://github.com/selahaddi/SamCheck/archive/refs/heads/main.zip'
-$NodeVersion = 'v20.18.1'
+$NodeVersion = 'v22.12.0'
 $SamCheckHome = if ($env:SAMCHECK_HOME) { $env:SAMCHECK_HOME } else { Join-Path $env:USERPROFILE '.samcheck' }
 $AppDir = Join-Path $SamCheckHome 'app'
 $NodeDir = Join-Path $SamCheckHome 'node'
@@ -21,35 +28,60 @@ New-Item -ItemType Directory -Force -Path $SamCheckHome, $BinDir | Out-Null
 if (Test-Path $NodeDir) { $env:Path = "$NodeDir;$env:Path" }
 if (Test-Path $PtDir) { $env:Path = "$PtDir;$env:Path" }
 
-# 1. Ensure Git
-Write-Host '[1/5] Git kontrol ediliyor...' -ForegroundColor Yellow
-if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
-    if (Get-Command winget -ErrorAction SilentlyContinue) {
-        Write-Host '      Git bulunamadi, winget ile kuruluyor...'
-        winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements --silent | Out-Null
-        $gitBin = 'C:\Program Files\Git\cmd'
-        if (Test-Path $gitBin) { $env:Path = "$gitBin;$env:Path" }
-    } else {
-        Write-Host '      Git yok - SamCheck dogrudan ZIP arsivi olarak indirilecek.'
+# Helper: Add standard Git locations to PATH if present
+foreach ($gPath in @(
+    'C:\Program Files\Git\cmd',
+    'C:\Program Files (x86)\Git\cmd',
+    (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd')
+)) {
+    if ((Test-Path $gPath) -and ($env:Path -notlike "*$gPath*")) {
+        $env:Path = "$gPath;$env:Path"
     }
-} else {
-    Write-Host '      Git zaten kurulu.' -ForegroundColor Green
 }
 
-# 2. Ensure Node.js >= 18 & npm.cmd (never uses npm.ps1 so ExecutionPolicy never blocks!)
+# 1. Ensure Git (or gracefully fall back to ZIP download)
+Write-Host '[1/5] Git kontrol ediliyor...' -ForegroundColor Yellow
+if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+        Write-Host '      Git bulunamadi, winget ile kuruluyor...'
+        & winget.exe install -e --id Git.Git --accept-package-agreements --accept-source-agreements --silent | Out-Null
+        foreach ($gPath in @(
+            'C:\Program Files\Git\cmd',
+            'C:\Program Files (x86)\Git\cmd',
+            (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd')
+        )) {
+            if ((Test-Path $gPath) -and ($env:Path -notlike "*$gPath*")) {
+                $env:Path = "$gPath;$env:Path"
+            }
+        }
+    }
+    if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
+        Write-Host '      Not: Git yerine dogrudan ZIP arsivi kullanilacak.' -ForegroundColor DarkYellow
+    } else {
+        Write-Host '      Git kuruldu.' -ForegroundColor Green
+    }
+} else {
+    Write-Host '      Git hazir.' -ForegroundColor Green
+}
+
+# 2. Ensure Node.js >= 18 & npm.cmd
 Write-Host '[2/5] Node.js ve npm kontrol ediliyor...' -ForegroundColor Yellow
 $needNode = $true
 if ((Get-Command node.exe -ErrorAction SilentlyContinue) -and (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
-    $nodeVerRaw = (& node.exe -v).TrimStart('v')
-    $nodeMajor = [int]($nodeVerRaw.Split('.')[0])
-    if ($nodeMajor -ge 18) {
-        $needNode = $false
-        Write-Host "      Node.js v$nodeVerRaw ve npm.cmd hazir." -ForegroundColor Green
+    try {
+        $nodeVerRaw = (& node.exe -v).Trim().TrimStart('v')
+        $nodeMajor = [int]($nodeVerRaw.Split('.')[0])
+        if ($nodeMajor -ge 18) {
+            $needNode = $false
+            Write-Host "      Node.js v$nodeVerRaw ve npm.cmd hazir." -ForegroundColor Green
+        }
+    } catch {
+        $needNode = $true
     }
 }
 
 if ($needNode) {
-    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'x64' }
     $nodeZipName = "node-$NodeVersion-win-$arch.zip"
     $nodeUrl = "https://nodejs.org/dist/$NodeVersion/$nodeZipName"
     $tmpNodeZip = Join-Path $SamCheckHome $nodeZipName
@@ -74,37 +106,49 @@ if (-not (Get-Command adb.exe -ErrorAction SilentlyContinue)) {
     $tmpPtZip = Join-Path $SamCheckHome 'platform-tools.zip'
     Write-Host '      Google Resmi Android ADB indiriliyor...'
     Invoke-WebRequest -Uri $ptUrl -OutFile $tmpPtZip -UseBasicParsing
-    if (Test-Path $PtDir) { Remove-Item -Recurse -Force $PtDir }
+    if (Test-Path (Join-Path $PtDir 'adb.exe')) {
+        & (Join-Path $PtDir 'adb.exe') kill-server 2>$null | Out-Null
+    }
+    if (Test-Path $PtDir) { Remove-Item -Recurse -Force $PtDir -ErrorAction SilentlyContinue }
     Expand-Archive -Path $tmpPtZip -DestinationPath $SamCheckHome -Force
-    Remove-Item -Force $tmpPtZip
+    Remove-Item -Force $tmpPtZip -ErrorAction SilentlyContinue
     $env:Path = "$PtDir;$env:Path"
     Write-Host "      ADB kuruldu: $PtDir\adb.exe" -ForegroundColor Green
 } else {
-    Write-Host '      ADB zaten kurulu.' -ForegroundColor Green
+    Write-Host '      ADB hazir.' -ForegroundColor Green
 }
 
-# 4. Download / Update SamCheck & Build using npm.cmd (bypasses Restricted ExecutionPolicy)
+# 4. Download / Update SamCheck & Build
 Write-Host '[4/5] SamCheck indiriliyor ve hazirlaniyor...' -ForegroundColor Yellow
 $needBuild = $false
+$repoReady = $false
+
 if (Get-Command git.exe -ErrorAction SilentlyContinue) {
     if (-not (Test-Path (Join-Path $AppDir '.git'))) {
         if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
-        & git.exe clone --depth 1 $RepoUrl $AppDir
-        $needBuild = $true
+        & git.exe clone --depth 1 --quiet $RepoUrl $AppDir
+        if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $AppDir 'package.json'))) {
+            $repoReady = $true
+            $needBuild = $true
+        }
     } else {
         Push-Location $AppDir
         try {
-            $oldRev = (& git.exe rev-parse HEAD)
-            & git.exe pull --ff-only origin main --quiet | Out-Null
-            $newRev = (& git.exe rev-parse HEAD)
+            $oldRev = (& git.exe rev-parse HEAD 2>$null)
+            & git.exe fetch origin main --quiet 2>$null | Out-Null
+            & git.exe reset --hard origin/main --quiet 2>$null | Out-Null
+            $newRev = (& git.exe rev-parse HEAD 2>$null)
+            $repoReady = Test-Path (Join-Path $AppDir 'package.json')
         } finally {
             Pop-Location
         }
-        if (($oldRev -ne $newRev) -or (-not (Test-Path (Join-Path $AppDir 'node_modules'))) -or (-not (Test-Path (Join-Path $AppDir 'node_modules\electron\path.txt'))) -or (-not (Test-Path (Join-Path $AppDir 'dist-electron\electron\main.js')))) {
-            $needBuild = $true
-        }
+        if ($oldRev -ne $newRev) { $needBuild = $true }
     }
-} else {
+}
+
+# Fallback to direct ZIP archive if git wasn't available or git clone failed
+if (-not $repoReady) {
+    Write-Host '      GitHub ZIP paketi indiriliyor...'
     $tmpSrcZip = Join-Path $SamCheckHome 'samcheck-main.zip'
     Invoke-WebRequest -Uri $ZipUrl -OutFile $tmpSrcZip -UseBasicParsing
     if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
@@ -113,39 +157,97 @@ if (Get-Command git.exe -ErrorAction SilentlyContinue) {
     Expand-Archive -Path $tmpSrcZip -DestinationPath $srcTmp -Force
     $innerApp = Get-ChildItem -Path $srcTmp -Directory | Select-Object -First 1
     Move-Item -Path $innerApp.FullName -Destination $AppDir
-    Remove-Item -Recurse -Force $srcTmp, $tmpSrcZip
+    Remove-Item -Recurse -Force $srcTmp, $tmpSrcZip -ErrorAction SilentlyContinue
+    $needBuild = $true
+}
+
+# Verify Electron binary and build artifacts
+$electronPathTxt = Join-Path $AppDir 'node_modules\electron\path.txt'
+$electronExeValid = $false
+if (Test-Path $electronPathTxt) {
+    $relExe = (Get-Content $electronPathTxt -Raw).Trim()
+    if ($relExe -and (Test-Path (Join-Path $AppDir "node_modules\electron\dist\$relExe"))) {
+        $electronExeValid = $true
+    }
+}
+
+if ((-not (Test-Path (Join-Path $AppDir 'node_modules'))) -or (-not $electronExeValid) -or (-not (Test-Path (Join-Path $AppDir 'dist-electron\electron\main.js'))) -or (-not (Test-Path (Join-Path $AppDir 'dist\index.html')))) {
     $needBuild = $true
 }
 
 if ($needBuild) {
-    Write-Host '      Bagimliliklar kuruluyor ve uygulama derleniyor (ilk sefer ~40 sn)...'
+    Write-Host '      Bagimliliklar kontrol ediliyor ve derleniyor...'
     Push-Location $AppDir
     try {
         & npm.cmd install --no-audit --no-fund
-        if ($LASTEXITCODE -ne 0) { throw "npm.cmd install basarisiz (kod: $LASTEXITCODE)" }
-        if (-not (Test-Path (Join-Path $AppDir 'node_modules\electron\path.txt'))) {
-            Write-Host '      Electron masaustu motoru indiriliyor (npm 11+ guvenlik politikasi asiliyor)...'
-            & node.exe (Join-Path $AppDir 'node_modules\electron\install.js')
-            if ($LASTEXITCODE -ne 0) { throw "Electron indirilemedi (kod: $LASTEXITCODE)" }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host '      HATA: npm.cmd install tamamlanamadi.' -ForegroundColor Red
+            return
         }
+
+        # Ensure esbuild & Electron native binaries (for Node 24/26+ / npm 11+ allowScripts)
+        foreach ($esbScript in @(
+            (Join-Path $AppDir 'node_modules\esbuild\install.js'),
+            (Join-Path $AppDir 'node_modules\vite\node_modules\esbuild\install.js')
+        )) {
+            if (Test-Path $esbScript) {
+                $esbDir = Split-Path $esbScript -Parent
+                if (-not (Test-Path (Join-Path $esbDir 'bin\esbuild.exe'))) {
+                    & node.exe $esbScript
+                }
+            }
+        }
+
+        $elInstallJs = Join-Path $AppDir 'node_modules\electron\install.js'
+        $elValidNow = $false
+        if (Test-Path $electronPathTxt) {
+            $relNow = (Get-Content $electronPathTxt -Raw).Trim()
+            if ($relNow -and (Test-Path (Join-Path $AppDir "node_modules\electron\dist\$relNow"))) {
+                $elValidNow = $true
+            }
+        }
+        if ((-not $elValidNow) -and (Test-Path $elInstallJs)) {
+            Write-Host '      Electron masaustu motoru indiriliyor (ilk sefer ~20 sn)...'
+            if (Test-Path $electronPathTxt) { Remove-Item -Force $electronPathTxt -ErrorAction SilentlyContinue }
+            & node.exe $elInstallJs
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host '      HATA: Electron indirilemedi. Internet baglantinizi kontrol edip tekrar deneyin.' -ForegroundColor Red
+                return
+            }
+        }
+
         & npm.cmd run build
-        if ($LASTEXITCODE -ne 0) { throw "npm.cmd run build basarisiz (kod: $LASTEXITCODE)" }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host '      HATA: Uygulama derlemesi basarisiz oldu.' -ForegroundColor Red
+            return
+        }
     } finally {
         Pop-Location
     }
 } else {
-    Write-Host '      SamCheck zaten guncel.' -ForegroundColor Green
+    Write-Host '      SamCheck zaten en guncel surumde.' -ForegroundColor Green
 }
 
-# 5. Create permanent `samcheck` CLI wrapper, User PATH entry & Desktop Shortcut
+# 5. Create permanent `samcheck` CLI wrapper, silent GUI launcher, User PATH & Desktop Shortcut
 Write-Host '[5/5] Masaustu kisayolu ve terminal komutu olusturuluyor...' -ForegroundColor Yellow
 $cmdPath = Join-Path $BinDir 'samcheck.cmd'
-$cmdContent = @"
+$cmdContent = @'
 @echo off
-set "PATH=$NodeDir;$PtDir;%PATH%"
-node.exe "$AppDir\bin\samcheck.js" %*
-"@
+set "SC_HOME=%~dp0.."
+set "PATH=%SC_HOME%\node;%SC_HOME%\platform-tools;%PATH%"
+node.exe "%SC_HOME%\app\bin\samcheck.js" %*
+'@
 Set-Content -Path $cmdPath -Value $cmdContent -Encoding ASCII
+
+# Windowless VBS launcher for Desktop shortcut (encoding-safe via WScript.ScriptFullName, no black CMD window!)
+$vbsPath = Join-Path $BinDir 'samcheck-gui.vbs'
+$vbsContent = @'
+Set fso = CreateObject("Scripting.FileSystemObject")
+binDir = fso.GetParentFolderName(WScript.ScriptFullName)
+Set WshShell = CreateObject("WScript.Shell")
+WshShell.Run """" & binDir & "\samcheck.cmd""", 0, False
+'@
+Set-Content -Path $vbsPath -Value $vbsContent -Encoding ASCII
 
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if ($null -eq $userPath) { $userPath = '' }
@@ -159,20 +261,39 @@ if ($env:Path -notlike "*$BinDir*") {
 try {
     $desktop = [Environment]::GetFolderPath('Desktop')
     $shortcutPath = Join-Path $desktop 'SamCheck.lnk'
+    $electronExePath = Join-Path $AppDir 'node_modules\electron\dist\electron.exe'
     $ws = New-Object -ComObject WScript.Shell
     $sc = $ws.CreateShortcut($shortcutPath)
-    $sc.TargetPath = $cmdPath
+    $sc.TargetPath = 'wscript.exe'
+    $sc.Arguments = """$vbsPath"""
     $sc.WorkingDirectory = $AppDir
+    if (Test-Path $electronExePath) {
+        $sc.IconLocation = "$electronExePath,0"
+    }
     $sc.Description = 'SamCheck - Samsung Ikinci El Cihaz Ekspertiz Uygulamasi'
     $sc.Save()
-    Write-Host "      Masaustu kisayolu olusturuldu: $shortcutPath" -ForegroundColor Green
+    Write-Host "      Masaustu kisayolu hazir: $shortcutPath" -ForegroundColor Green
+} catch {
+    # Non-fatal
+}
+
+# Check if Samsung USB Driver is installed on Windows
+try {
+    $pnpOut = (& pnputil.exe /enum-drivers 2>$null | Out-String)
+    if ($pnpOut -and ($pnpOut -notmatch 'SAMSUNG|ssudbus')) {
+        Write-Host ''
+        Write-Host 'BILGI: Bilgisayarda Samsung USB Surucusu tespit edilemedi.' -ForegroundColor DarkYellow
+        Write-Host '       Telefonu kabloyla taktiginizda algilanmazsa uygulama icindeki' -ForegroundColor DarkYellow
+        Write-Host '       "Samsung Windows USB Surucusu" baglantisindan tek tikla kurabilirsiniz.' -ForegroundColor DarkYellow
+    }
 } catch {
     # Non-fatal
 }
 
 Write-Host ''
-Write-Host 'Kurulum tamamlandi! Bundan sonra Masaustundeki SamCheck simgesine' -ForegroundColor Green
-Write-Host 'tiklayabilir veya terminalden dogrudan "samcheck" yazabilirsiniz.' -ForegroundColor Green
-Write-Host 'SamCheck simdi baslatiliyor...' -ForegroundColor Cyan
+Write-Host 'Kurulum basariyla tamamlandi!' -ForegroundColor Green
+Write-Host '- Masaustundeki "SamCheck" simgesine cift tiklayarak veya' -ForegroundColor Green
+Write-Host '- Terminalde "samcheck" (ozet icin "samcheck --cli") yazarak acabilirsiniz.' -ForegroundColor Green
+Write-Host 'SamCheck aciliyor...' -ForegroundColor Cyan
 
-& $cmdPath
+Start-Process -FilePath 'wscript.exe' -ArgumentList """$vbsPath"""

@@ -1,29 +1,99 @@
 #!/usr/bin/env node
 'use strict';
 
-const { spawn, execSync } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const path = require('node:path');
+const os = require('node:os');
 const fs = require('node:fs');
 
 const rootDir = path.resolve(__dirname, '..');
+const homeDir = os.homedir();
+const samcheckHome = process.env.SAMCHECK_HOME || path.join(homeDir, '.samcheck');
+
+// Prepend portable Node and ADB directories to PATH if present
+const extraPaths = [
+  process.platform === 'win32'
+    ? path.join(samcheckHome, 'node')
+    : path.join(samcheckHome, 'node', 'bin'),
+  path.join(samcheckHome, 'platform-tools'),
+].filter((p) => fs.existsSync(p));
+
+if (extraPaths.length > 0) {
+  process.env.PATH = `${extraPaths.join(path.delimiter)}${path.delimiter}${process.env.PATH || ''}`;
+}
+
 const distIndex = path.join(rootDir, 'dist', 'index.html');
 const mainJs = path.join(rootDir, 'dist-electron', 'electron', 'main.js');
 const adbServiceJs = path.join(rootDir, 'dist-electron', 'electron', 'adbService.js');
 
-function ensureElectronBinary() {
-  const electronPathTxt = path.join(rootDir, 'node_modules', 'electron', 'path.txt');
-  const electronInstallJs = path.join(rootDir, 'node_modules', 'electron', 'install.js');
-  if (!fs.existsSync(electronPathTxt) && fs.existsSync(electronInstallJs)) {
-    console.log('[SamCheck] Electron masaüstü motoru indiriliyor (ilk sefer)...');
-    execSync(`"${process.execPath}" "${electronInstallJs}"`, { cwd: rootDir, stdio: 'inherit' });
+function ensurePostinstallBinaries() {
+  // npm 11+ (Node 24/26+) skips postinstall scripts unless explicitly approved;
+  // verify both esbuild and electron binaries and run their official install.js via execFileSync (safe with spaces in paths).
+  const esbuildInstallCandidates = [
+    path.join(rootDir, 'node_modules', 'esbuild', 'install.js'),
+    path.join(rootDir, 'node_modules', 'vite', 'node_modules', 'esbuild', 'install.js'),
+  ];
+  for (const scriptPath of esbuildInstallCandidates) {
+    if (fs.existsSync(scriptPath)) {
+      const binCheck = path.join(
+        path.dirname(scriptPath),
+        'bin',
+        process.platform === 'win32' ? 'esbuild.exe' : 'esbuild'
+      );
+      if (!fs.existsSync(binCheck)) {
+        try {
+          execFileSync(process.execPath, [scriptPath], { cwd: path.dirname(scriptPath), stdio: 'inherit' });
+        } catch {
+          // esbuild install.js resolves @esbuild/<platform> package if already downloaded
+        }
+      }
+    }
+  }
+
+  const electronDir = path.join(rootDir, 'node_modules', 'electron');
+  const electronPathTxt = path.join(electronDir, 'path.txt');
+  const electronInstallJs = path.join(electronDir, 'install.js');
+  let electronValid = false;
+
+  if (fs.existsSync(electronPathTxt)) {
+    const relExe = fs.readFileSync(electronPathTxt, 'utf8').trim();
+    if (relExe && fs.existsSync(path.join(electronDir, 'dist', relExe))) {
+      electronValid = true;
+    }
+  }
+
+  if (!electronValid && fs.existsSync(electronInstallJs)) {
+    console.log('[SamCheck] Electron masaüstü motoru indiriliyor (ilk çalıştırma)...');
+    try {
+      if (fs.existsSync(electronPathTxt)) fs.unlinkSync(electronPathTxt);
+    } catch {
+      // ignore
+    }
+    execFileSync(process.execPath, [electronInstallJs], { cwd: electronDir, stdio: 'inherit' });
   }
 }
 
 function ensureBuilt() {
   if (!fs.existsSync(distIndex) || !fs.existsSync(mainJs)) {
-    console.log('[SamCheck] İlk çalıştırma derlemesi yapılıyor...');
-    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    execSync(`${npmCmd} run build`, { cwd: rootDir, stdio: 'inherit' });
+    console.log('[SamCheck] Uygulama dosyaları derleniyor...');
+    ensurePostinstallBinaries();
+    if (process.platform === 'win32') {
+      const npmCliCandidates = [
+        path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+        path.join(samcheckHome, 'node', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+      ];
+      const npmCli = npmCliCandidates.find((p) => fs.existsSync(p));
+      if (npmCli) {
+        execFileSync(process.execPath, [npmCli, 'run', 'build'], { cwd: rootDir, stdio: 'inherit' });
+      } else {
+        execFileSync('cmd.exe', ['/d', '/s', '/c', 'npm.cmd run build'], {
+          cwd: rootDir,
+          stdio: 'inherit',
+        });
+      }
+    } else {
+      execFileSync('npm', ['run', 'build'], { cwd: rootDir, stdio: 'inherit' });
+    }
   }
 }
 
@@ -71,9 +141,15 @@ if (args.includes('--cli') || args.includes('--check')) {
       console.log(` Seri No      : ${r.identity.serialNumber}`);
       console.log(` Üretim       : ${r.identity.manufactureDateLabel}`);
       console.log(` Menşei       : ${r.identity.originBadgeText} (${r.identity.cscCountryLabel})`);
-      console.log(` Yazılım      : ${r.software.oneUiVersion} • ${r.software.androidVersion} (Yama: ${r.software.securityPatchDate})`);
+      console.log(
+        ` Yazılım      : ${r.software.oneUiVersion} • ${r.software.androidVersion} (Yama: ${r.software.securityPatchDate})`
+      );
       console.log(` Knox Sayacı  : ${r.security.knoxRawValue}`);
-      console.log(` Bootloader   : ${r.security.bootloaderLocked === false ? 'AÇIK (Riskli)' : 'Kilitli (Güvenli)'}`);
+      console.log(
+        ` Bootloader   : ${
+          r.security.bootloaderLocked === false ? 'AÇIK (Riskli)' : 'Kilitli (Güvenli)'
+        }`
+      );
       console.log(` Root         : ${r.security.isRooted ? 'TESPİT EDİLDİ' : 'Yok (Temiz)'}`);
       console.log(
         ` Batarya      : %${r.battery.healthPercent ?? '?'} (${r.battery.healthStatusLabel}) • ${
@@ -114,12 +190,13 @@ if (args.includes('--cli') || args.includes('--check')) {
       process.exit(1);
     });
 } else {
-  ensureElectronBinary();
+  ensurePostinstallBinaries();
   const electronPath = require('electron');
   const electronArgs = process.platform === 'linux' ? ['--no-sandbox', rootDir] : [rootDir];
   const child = spawn(electronPath, electronArgs, {
     cwd: rootDir,
     stdio: 'inherit',
+    windowsHide: false,
   });
   child.on('exit', (code) => {
     process.exit(code ?? 0);

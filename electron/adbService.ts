@@ -64,13 +64,30 @@ function resolveAdbExecutable(): string {
   return exeName;
 }
 
-async function runAdb(args: string[], timeoutMs = 8000): Promise<string> {
+async function runAdb(args: string[], timeoutMs = 10000): Promise<string> {
   const adbBin = resolveAdbExecutable();
   const { stdout } = await execFileAsync(adbBin, args, {
     timeout: timeoutMs,
-    maxBuffer: 6 * 1024 * 1024,
+    maxBuffer: 8 * 1024 * 1024,
+    windowsHide: true,
   });
-  return stdout;
+  return stdout.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+/**
+ * Runs an ADB command and still returns captured stdout even if a piped shell command
+ * (such as `dumpsys ... | head -n 45`) exits with SIGPIPE / non-zero status.
+ */
+async function runAdbSafe(args: string[], fallback = '', timeoutMs = 8000): Promise<string> {
+  try {
+    return await runAdb(args, timeoutMs);
+  } catch (err: unknown) {
+    const partialStdout = (err as { stdout?: unknown })?.stdout;
+    if (typeof partialStdout === 'string' && partialStdout.trim().length > 0) {
+      return partialStdout.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    }
+    return fallback;
+  }
 }
 
 export function parseGetpropOutput(raw: string): Record<string, string> {
@@ -349,10 +366,11 @@ let cachedAtMs = 0;
 let activeSerialForTests: string | null = null;
 
 async function getInstalledCompanionVersion(serial: string): Promise<number> {
-  const out = await runAdb(
-    ['-s', serial, 'shell', `dumpsys package ${COMPANION_PACKAGE} | grep -m 1 versionCode`],
-    4000
-  ).catch(() => '');
+  const out = await runAdbSafe(
+    ['-s', serial, 'shell', `dumpsys package ${COMPANION_PACKAGE} | grep -m 1 versionCode || true`],
+    '',
+    5000
+  );
   const m = out.match(/versionCode=(\d+)/);
   return m ? parseInt(m[1], 10) : 0;
 }
@@ -362,10 +380,11 @@ async function getInstalledCompanionVersion(serial: string): Promise<number> {
  * Guarantees 100% live feedback even if USB HTTP reverse tunnel is interrupted.
  */
 async function pullLatestTelemetryFromDevice(serial: string): Promise<CompanionApkTelemetry | null> {
-  const rawFile = await runAdb(
+  const rawFile = await runAdbSafe(
     ['-s', serial, 'shell', `cat ${TELEMETRY_DEVICE_PATH} 2>/dev/null || true`],
-    2500
-  ).catch(() => '');
+    '',
+    3500
+  );
   if (rawFile && rawFile.trim().startsWith('{')) {
     ingestApkTelemetryPayload(rawFile.trim());
   }
@@ -398,7 +417,8 @@ async function ensureCompanionInstalledAndTunnelled(serial: string): Promise<voi
 export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<AdbPollState> {
   let devicesOut: string;
   try {
-    devicesOut = await runAdb(['devices'], 4000);
+    // Allow up to 10s on first run (Windows Defender scans adb.exe when daemon starts for the first time)
+    devicesOut = await runAdb(['devices'], 10000);
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT') {
@@ -495,27 +515,23 @@ export async function pollConnectedSamsungDevice(forceRefresh = false): Promise<
     ] = await Promise.all([
       runAdb(['-s', adbSerial, 'shell', 'getprop']),
       runAdb(['-s', adbSerial, 'shell', 'dumpsys', 'battery']),
-      runAdb(['-s', adbSerial, 'shell', 'df', '-k', '/data']).catch(() => ''),
-      runAdb(['-s', adbSerial, 'shell', 'which su 2>/dev/null || echo clean']).catch(() => 'clean'),
-      runAdb(['-s', adbSerial, 'shell', 'dumpsys display | head -n 45']).catch(() => ''),
-      runAdb(['-s', adbSerial, 'shell', 'cat /sys/class/sec/tsp/vendor 2>/dev/null || true']).catch(
-        () => ''
-      ),
-      runAdb(['-s', adbSerial, 'shell', 'dumpsys fingerprint 2>/dev/null | head -n 25']).catch(
-        () => ''
-      ),
-      runAdb([
+      runAdbSafe(['-s', adbSerial, 'shell', 'df', '-k', '/data']),
+      runAdbSafe(['-s', adbSerial, 'shell', 'which su 2>/dev/null || echo clean'], 'clean'),
+      runAdbSafe(['-s', adbSerial, 'shell', 'dumpsys display | head -n 45 || true']),
+      runAdbSafe(['-s', adbSerial, 'shell', 'cat /sys/class/sec/tsp/vendor 2>/dev/null || true']),
+      runAdbSafe(['-s', adbSerial, 'shell', 'dumpsys fingerprint 2>/dev/null | head -n 25 || true']),
+      runAdbSafe([
         '-s',
         adbSerial,
         'shell',
-        'dumpsys media.camera 2>/dev/null | head -n 12',
-      ]).catch(() => ''),
-      runAdb([
+        'dumpsys media.camera 2>/dev/null | head -n 12 || true',
+      ]),
+      runAdbSafe([
         '-s',
         adbSerial,
         'shell',
-        'dumpsys sensorservice 2>/dev/null | head -n 90',
-      ]).catch(() => ''),
+        'dumpsys sensorservice 2>/dev/null | head -n 90 || true',
+      ]),
       getInstalledCompanionVersion(adbSerial),
       pullLatestTelemetryFromDevice(adbSerial),
     ]);
@@ -875,7 +891,7 @@ export async function runForcedHardwareTest(
         '-s',
         serial,
         'shell',
-        'input keyevent KEYCODE_WAKEUP; am start -a android.intent.action.DIAL -d "tel:*%230*%23"',
+        'input keyevent KEYCODE_WAKEUP; am start -a android.intent.action.DIAL -d tel:*%230*%23',
       ]);
       return {
         ok: true,
@@ -889,7 +905,7 @@ export async function runForcedHardwareTest(
         '-s',
         serial,
         'shell',
-        'input keyevent KEYCODE_WAKEUP; am start -a android.intent.action.DIAL -d "tel:*%2306%23"',
+        'input keyevent KEYCODE_WAKEUP; am start -a android.intent.action.DIAL -d tel:*%2306%23',
       ]);
       return {
         ok: true,
