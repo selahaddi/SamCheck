@@ -813,6 +813,9 @@ export const App: React.FC = () => {
                 onUpdateNote={onUpdateExpertNote}
                 onReset={onResetChecks}
                 onRefreshDevice={() => runPoll(true)}
+                onAutoInspectionStarted={() => {
+                  if (activeImei1) void openIntegratedEdevletWindow(activeImei1);
+                }}
               />
             ) : activeTab === 'toolbox' ? (
               <ToolboxView

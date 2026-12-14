@@ -48,7 +48,7 @@ const execFileAsync = promisify(execFile);
 
 export const COMPANION_PACKAGE = 'com.samcheck.companion';
 export const COMPANION_ACTIVITY = 'com.samcheck.companion/.MainActivity';
-export const COMPANION_REQUIRED_VERSION = 6;
+export const COMPANION_REQUIRED_VERSION = 7;
 const TELEMETRY_DEVICE_PATH =
   '/sdcard/Android/data/com.samcheck.companion/files/samcheck_telemetry.json';
 
@@ -1644,7 +1644,7 @@ export async function runForcedHardwareTest(
         ok: true,
         companionInstalled: true,
         message:
-          'Otomatik Tam Tarama & Sınır Zorlama Stres Testi (20 sn) telefonda başlatıldı! Kamera, titreşim, hoparlör↔mikrofon, RAM, UFS ve tam yük CPU+voltaj sonuçları canlı olarak akıyor.',
+          'Otomatik ekspertiz telefonda başladı (yaklaşık 1 dakika). Kamera, titreşim, hoparlör↔mikrofon, RAM, depolama ve donanım imzası otomatik ölçülüyor. Telefon "kabloyu çıkarın" dediğinde USB kablosunu 25 saniyeliğine çıkarıp sonra geri takın (gerçek pil ölçümü). e-Devlet IMEI sorgusu IMEI doldurulmuş olarak açılıyor; yalnızca doğrulama kodunu girip Sorgula düğmesine basın — sonuç otomatik işlenir.',
       };
     }
 

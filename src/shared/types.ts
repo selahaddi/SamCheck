@@ -361,6 +361,8 @@ export interface CompanionApkTelemetry {
   /** Stage 6 ran with the USB cable unplugged (true) or while charging (false) */
   stressOnBattery?: boolean | null;
   stressPeakDrawMa?: number;
+  /** How many times the voltage reading changed during the load stage (0 = stale, not measured) */
+  stressVoltChanges?: number;
 
   /** Android Key Attestation certificate chain (base64 DER, leaf first) */
   attestationChain?: string[];

@@ -181,6 +181,7 @@ export function ingestApkTelemetryPayload(
       cameraLiveError: typeof p.cameraLiveError === 'string' ? p.cameraLiveError : undefined,
       stressOnBattery: typeof p.stressOnBattery === 'boolean' ? p.stressOnBattery : null,
       stressPeakDrawMa: typeof p.stressPeakDrawMa === 'number' ? p.stressPeakDrawMa : undefined,
+      stressVoltChanges: typeof p.stressVoltChanges === 'number' ? p.stressVoltChanges : undefined,
       attestationChain:
         Array.isArray(p.attestationChain) &&
         p.attestationChain.length <= 10 &&

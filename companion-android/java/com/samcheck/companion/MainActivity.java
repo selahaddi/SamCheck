@@ -176,6 +176,10 @@ public class MainActivity extends Activity implements SensorEventListener {
     private volatile Boolean stressOnBattery = null;
     /** Highest battery discharge current seen under full load (mA, positive number) */
     private volatile int stressPeakDrawMa = 0;
+    /** Diagnostics: where the voltage came from and the raw current samples of stage 6 */
+    private volatile String stressVoltSource = "";
+    private final int[] stressCurrentSamples = new int[20];
+    private volatile int stressVoltDistinct = 0;
 
     // Hardware key attestation (verified on the PC against Google's root certificates)
     private volatile String lastAttestedChallenge = "";
@@ -1625,6 +1629,9 @@ public class MainActivity extends Activity implements SensorEventListener {
         int liveMv = readSysfsInt("/sys/class/power_supply/battery/voltage_now");
         if (liveMv > 0) {
             voltMv = liveMv > 100000 ? Math.round(liveMv / 1000f) : liveMv;
+            stressVoltSource = "sysfs";
+        } else {
+            stressVoltSource = "broadcast";
         }
         try {
             BatteryManager bm = (BatteryManager) getSystemService(Context.BATTERY_SERVICE);
@@ -2092,13 +2099,15 @@ public class MainActivity extends Activity implements SensorEventListener {
                 if (plugSnap[3] == 1) {
                     for (int w = 30; w > 0 && readBatterySnapshot()[3] == 1; w--) {
                         updateStressProgress(70, String.format(Locale.US,
-                                "6/6 • Gerçek pil ölçümü için USB kablosunu ŞİMDİ çıkarın (%d sn)... Çıkarmazsanız test şarjdayken yapılır.", w));
+                                "6/6 • Gerçek pil ölçümü için USB kablosunu ŞİMDİ çıkarın ve 25 sn çıkarılmış bırakın (%d sn)... Çıkarmazsanız test şarjdayken yapılır.", w));
                         Thread.sleep(1000);
                     }
                 }
                 stressOnBattery = readBatterySnapshot()[3] == 0;
                 stressPeakDrawMa = 0;
+                stressVoltDistinct = 0;
                 int[] baseSnap = readBatterySnapshot();
+                int lastVolt = baseSnap[0];
                 stressStartVoltMv = baseSnap[0];
                 stressMinVoltMv = baseSnap[0];
                 stressStartTempC = baseSnap[1] / 10f;
@@ -2138,9 +2147,13 @@ public class MainActivity extends Activity implements SensorEventListener {
                     burners.add(bt);
                 }
 
-                long[] perSecOps = new long[10];
+                // Samsung refreshes the voltage the app can see only every ~10 s, so on battery the
+                // load runs 20 s to catch at least one fresh reading under load.
+                final int loadSecs = Boolean.TRUE.equals(stressOnBattery) ? 20 : 10;
+                java.util.Arrays.fill(stressCurrentSamples, 0);
+                long[] perSecOps = new long[loadSecs];
                 long prevOps = 0;
-                for (int sec = 0; sec < 10; sec++) {
+                for (int sec = 0; sec < loadSecs; sec++) {
                     Thread.sleep(1000);
                     long curOps = totalOps.get();
                     perSecOps[sec] = Math.max(0, curOps - prevOps);
@@ -2153,13 +2166,18 @@ public class MainActivity extends Activity implements SensorEventListener {
                     float tC = snap[1] / 10f;
                     if (tC > stressPeakTempC) stressPeakTempC = tC;
                     if (snap[4] < 0 && -snap[4] > stressPeakDrawMa) stressPeakDrawMa = -snap[4];
+                    stressCurrentSamples[sec] = snap[4];
+                    if (snap[0] != lastVolt) {
+                        stressVoltDistinct++;
+                        lastVolt = snap[0];
+                    }
 
                     stressVoltSagMv = Math.max(0, stressStartVoltMv - stressMinVoltMv);
                     stressTempDeltaC = Math.max(0f, stressPeakTempC - stressStartTempC);
-                    updateStressProgress(72 + (sec + 1) * 2,
+                    updateStressProgress(72 + ((sec + 1) * 20) / loadSecs,
                             String.format(Locale.US,
-                                    "6/6 • Tam Yük CPU + Flaş + Ekran (%d/10 sn) — Δ%d mV, %.1f °C",
-                                    sec + 1, stressVoltSagMv, stressPeakTempC));
+                                    "6/6 • Tam Yük CPU + Flaş + Ekran (%d/%d sn) — Δ%d mV, %.1f °C",
+                                    sec + 1, loadSecs, stressVoltSagMv, stressPeakTempC));
                 }
                 keepBurning.set(false);
                 for (Thread bt : burners) {
@@ -2170,7 +2188,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                 }
 
                 long first3 = perSecOps[0] + perSecOps[1] + perSecOps[2];
-                long last3 = perSecOps[7] + perSecOps[8] + perSecOps[9];
+                long last3 = perSecOps[loadSecs - 3] + perSecOps[loadSecs - 2] + perSecOps[loadSecs - 1];
                 if (first3 > 0 && last3 < first3) {
                     cpuThrottlePercent = (int) Math.min(99, Math.round(((first3 - last3) * 100.0) / first3));
                 } else {
@@ -2312,6 +2330,11 @@ public class MainActivity extends Activity implements SensorEventListener {
             if (!cameraLiveError.isEmpty()) json.put("cameraLiveError", cameraLiveError);
             if (stressOnBattery != null) json.put("stressOnBattery", stressOnBattery.booleanValue());
             json.put("stressPeakDrawMa", stressPeakDrawMa);
+            if (!stressVoltSource.isEmpty()) json.put("stressVoltSource", stressVoltSource);
+            json.put("stressVoltChanges", stressVoltDistinct);
+            JSONArray cur = new JSONArray();
+            for (int v : stressCurrentSamples) cur.put(v);
+            json.put("stressCurrentSamples", cur);
             if (attestationChain != null) json.put("attestationChain", attestationChain);
             if (!attestationChallengeHex.isEmpty()) json.put("attestationChallenge", attestationChallengeHex);
             if (!attestationError.isEmpty()) json.put("attestationError", attestationError);

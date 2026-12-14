@@ -31,6 +31,8 @@ interface PhysicalChecklistProps {
   onUpdateNote: (note: string) => void;
   onReset: () => void;
   onRefreshDevice: () => void;
+  /** Called after the one-click automatic inspection started (e.g. opens e-Devlet with the IMEI) */
+  onAutoInspectionStarted?: () => void;
 }
 
 function getLiveRowBadge(itemId: string, tele?: CompanionApkTelemetry | null): string | null {
@@ -92,6 +94,7 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
   onUpdateNote,
   onReset,
   onRefreshDevice,
+  onAutoInspectionStarted,
 }) => {
   const [runningKey, setRunningKey] = useState<string | null>(null);
   const [apkBannerMsg, setApkBannerMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -112,6 +115,7 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
       const res = await triggerForcedHardwareTest(action);
       setApkBannerMsg({ ok: res.ok, text: res.message });
       onRefreshDevice();
+      if (res.ok && action === 'apk_auto_stress_test') onAutoInspectionStarted?.();
     } finally {
       setRunningKey(null);
     }
@@ -218,7 +222,7 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
             className="btn btn-amber btn-sm"
             disabled={isDemo || runningKey !== null || Boolean(apkTelemetry?.autoStressRunning)}
             onClick={() => handleGlobalApkAction('apk_auto_stress_test')}
-            title="Kamera, titreşim, hoparlör↔mikrofon, RAM, UFS ve 10 sn tam CPU+voltaj yük testini tek tıkla başlatır"
+            title="Test APK'sını kurar; kamera, titreşim, hoparlör↔mikrofon, RAM, depolama, donanım imzası ve pil yük testini yapar; e-Devlet IMEI sorgusunu IMEI doldurulmuş olarak açar"
           >
             <Flame size={15} />
             <span>
@@ -226,7 +230,7 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
                 ? `Stres Testi (%${apkTelemetry.autoStressProgress || 0})...`
                 : runningKey === 'apk_auto_stress_test'
                 ? 'Başlatılıyor...'
-                : 'Otomatik Tam Tarama + Stres Başlat (20 sn)'}
+                : 'Tek Tıkla Otomatik Ekspertiz Başlat'}
             </span>
           </button>
 

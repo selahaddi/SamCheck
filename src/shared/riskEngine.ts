@@ -194,15 +194,28 @@ export function evaluateDeviceRisks(params: {
     let stressHadIssue = false;
     // Voltage sag only means something when measured on battery: on USB the charger props the
     // voltage up (hides a weak battery) and the reading is not trustworthy either way.
-    const sagReliable = apkTelemetry.stressOnBattery === true;
+    // Samsung only lets apps see a voltage refreshed every ~10 s: if it never changed during the
+    // load stage there is no real measurement (a "0 mV sag" would falsely look perfect).
+    const voltFresh = apkTelemetry.stressVoltChanges === undefined || apkTelemetry.stressVoltChanges > 0;
+    const sagReliable = apkTelemetry.stressOnBattery === true && voltFresh;
 
-    if (apkTelemetry.autoStressCompleted && !sagReliable) {
+    if (apkTelemetry.autoStressCompleted && apkTelemetry.stressOnBattery === true && !voltFresh) {
+      findings.push({
+        id: 'apk-stress-volt-stale',
+        severity: 'info',
+        title: 'Pil Voltajı Yük Altında Ölçülemedi',
+        description:
+          'Kablo çıkarıldı ancak telefon ölçüm süresince voltaj değerini yenilemedi. Pil sağlığı için döngü sayısı ve kapasite sonuçlarına bakın; gerekirse otomatik testi tekrarlayıp kabloyu daha uzun süre çıkarılmış bırakın.',
+      });
+    }
+
+    if (apkTelemetry.autoStressCompleted && apkTelemetry.stressOnBattery !== true) {
       findings.push({
         id: 'apk-stress-on-charger',
         severity: 'info',
         title: 'Pil Voltaj Testi Şarjdayken Yapıldı — Sonuç Kesin Değil',
         description:
-          'Stres testinin pil aşamasında USB kablosu takılıydı; şarj akımı voltaj düşüşünü gizler. Kesin pil sonucu için testi tekrar başlatın ve telefon "kabloyu çıkarın" dediğinde kabloyu 15 saniyeliğine çıkarın (sonuçlar kablo geri takılınca aktarılır).',
+          'Stres testinin pil aşamasında USB kablosu takılıydı; şarj akımı voltaj düşüşünü gizler. Kesin pil sonucu için testi tekrar başlatın ve telefon "kabloyu çıkarın" dediğinde kabloyu 25 saniyeliğine çıkarın (sonuçlar kablo geri takılınca aktarılır).',
       });
     }
 

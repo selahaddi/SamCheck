@@ -673,6 +673,13 @@ describe('SamCheck v3.2 hardware attestation & on-battery stress rules', () => {
     expect(onCharger.findings.some((f) => f.id === 'apk-stress-on-charger')).toBe(true);
     const onBattery = recomputeReportWithPhysicalChecks(clean, ALL_PASSED_CHECKS, { ...tele, stressOnBattery: true });
     expect(onBattery.findings.some((f) => f.id === 'apk-stress-voltage-sag')).toBe(true);
+    const stale = recomputeReportWithPhysicalChecks(clean, ALL_PASSED_CHECKS, {
+      ...tele,
+      stressOnBattery: true,
+      stressVoltChanges: 0,
+    });
+    expect(stale.findings.some((f) => f.id === 'apk-stress-voltage-sag')).toBe(false);
+    expect(stale.findings.some((f) => f.id === 'apk-stress-volt-stale')).toBe(true);
   });
 });
 
