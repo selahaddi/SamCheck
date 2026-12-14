@@ -5,6 +5,7 @@ import {
   ForcedActionResult,
   ForcedTestActionType,
   PackageScanResult,
+  SavedInspectionHistoryEntry,
   ToolboxActionType,
 } from '../shared/types';
 import { EDEVLET_IMEI_URL } from '../shared/riskEngine';
@@ -22,9 +23,14 @@ export interface WindowSamCheckApi {
   openEdevletWindow: (imei?: string) => Promise<{ opened: boolean; copiedImei: string | null }>;
   openExternalUrl: (url: string) => Promise<void>;
   exportReportPdf: (
-    suggestedFileName: string
-  ) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
+    suggestedFileName: string,
+    reportJson?: string
+  ) => Promise<{ saved: boolean; filePath?: string; error?: string; integrityCode?: string }>;
   printReport: () => Promise<void>;
+  historyList?: () => Promise<unknown[]>;
+  historySave?: (entry: unknown) => Promise<{ ok: boolean }>;
+  historyDelete?: (id: string) => Promise<{ ok: boolean }>;
+  historyOpenFolder?: () => Promise<void>;
   onEdevletResult?: (cb: (r: EdevletResultEvent) => void) => () => void;
 }
 
@@ -131,13 +137,48 @@ export async function openExternalLink(url: string): Promise<void> {
 }
 
 export async function savePdfReport(
-  suggestedFileName: string
-): Promise<{ saved: boolean; filePath?: string; error?: string; fallbackPrint?: boolean }> {
+  suggestedFileName: string,
+  reportJson?: string
+): Promise<{
+  saved: boolean;
+  filePath?: string;
+  error?: string;
+  fallbackPrint?: boolean;
+  integrityCode?: string;
+}> {
   if (window.samcheck) {
-    return window.samcheck.exportReportPdf(suggestedFileName);
+    return window.samcheck.exportReportPdf(suggestedFileName, reportJson);
   }
   window.print();
   return { saved: true, fallbackPrint: true };
+}
+
+// ---------------------------------------------------------------- history files (desktop only)
+
+export function hasFileHistory(): boolean {
+  return !!window.samcheck?.historyList;
+}
+
+export async function loadFileHistory(): Promise<SavedInspectionHistoryEntry[]> {
+  if (!window.samcheck?.historyList) return [];
+  const list: unknown[] = await window.samcheck.historyList().catch(() => []);
+  return list.filter(
+    (e): e is SavedInspectionHistoryEntry =>
+      !!e && typeof e === 'object' && typeof (e as SavedInspectionHistoryEntry).id === 'string'
+  );
+}
+
+export async function saveFileHistoryEntry(entry: SavedInspectionHistoryEntry): Promise<boolean> {
+  if (!window.samcheck?.historySave) return false;
+  return (await window.samcheck.historySave(entry).catch(() => ({ ok: false }))).ok;
+}
+
+export async function deleteFileHistoryEntry(id: string): Promise<void> {
+  await window.samcheck?.historyDelete?.(id).catch(() => undefined);
+}
+
+export async function openHistoryFolder(): Promise<void> {
+  await window.samcheck?.historyOpenFolder?.();
 }
 
 export async function triggerPrintReport(): Promise<void> {

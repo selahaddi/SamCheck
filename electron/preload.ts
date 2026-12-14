@@ -21,9 +21,14 @@ export interface SamCheckElectronApi {
   openEdevletWindow: (imei?: string) => Promise<{ opened: boolean; copiedImei: string | null }>;
   openExternalUrl: (url: string) => Promise<void>;
   exportReportPdf: (
-    suggestedFileName: string
-  ) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
+    suggestedFileName: string,
+    reportJson?: string
+  ) => Promise<{ saved: boolean; filePath?: string; error?: string; integrityCode?: string }>;
   printReport: () => Promise<void>;
+  historyList: () => Promise<unknown[]>;
+  historySave: (entry: unknown) => Promise<{ ok: boolean }>;
+  historyDelete: (id: string) => Promise<{ ok: boolean }>;
+  historyOpenFolder: () => Promise<void>;
   onEdevletResult: (cb: (r: EdevletResultEvent) => void) => () => void;
 }
 
@@ -46,9 +51,13 @@ const api: SamCheckElectronApi = {
   scanPackages: () => ipcRenderer.invoke('samcheck:scan-packages'),
   openEdevletWindow: (imei?: string) => ipcRenderer.invoke('samcheck:open-edevlet-window', imei),
   openExternalUrl: (url: string) => ipcRenderer.invoke('samcheck:open-external', url),
-  exportReportPdf: (suggestedFileName: string) =>
-    ipcRenderer.invoke('samcheck:export-pdf', suggestedFileName),
+  exportReportPdf: (suggestedFileName: string, reportJson?: string) =>
+    ipcRenderer.invoke('samcheck:export-pdf', suggestedFileName, reportJson),
   printReport: () => ipcRenderer.invoke('samcheck:print-report'),
+  historyList: () => ipcRenderer.invoke('samcheck:history-list'),
+  historySave: (entry) => ipcRenderer.invoke('samcheck:history-save', entry),
+  historyDelete: (id) => ipcRenderer.invoke('samcheck:history-delete', id),
+  historyOpenFolder: () => ipcRenderer.invoke('samcheck:history-open-folder'),
   onEdevletResult: (cb) => {
     const listener = (_e: unknown, payload: EdevletResultEvent) => cb(payload);
     ipcRenderer.on('samcheck:edevlet-result', listener);

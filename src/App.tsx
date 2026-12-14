@@ -31,6 +31,11 @@ import {
   openIntegratedEdevletWindow,
   pollSamsungDevice,
   scanPhonePackages,
+  deleteFileHistoryEntry,
+  hasFileHistory,
+  loadFileHistory,
+  openHistoryFolder,
+  saveFileHistoryEntry,
   subscribeEdevletResults,
 } from './lib/bridge';
 import { ConnectionGuide } from './components/ConnectionGuide';
@@ -136,6 +141,31 @@ export const App: React.FC = () => {
   const [activeHistoryEntry, setActiveHistoryEntry] =
     useState<SavedInspectionHistoryEntry | null>(null);
   const [justSavedHistory, setJustSavedHistory] = useState(false);
+
+  // Desktop: history lives in files (app-data/history). Older browser-storage entries are
+  // migrated once, then both lists are merged (newest first, one entry per id).
+  useEffect(() => {
+    if (!hasFileHistory()) return;
+    let cancelled = false;
+    (async () => {
+      const fromFiles = await loadFileHistory();
+      const fileIds = new Set(fromFiles.map((e) => e.id));
+      const legacy = loadHistoryFromStorage().filter((e) => !fileIds.has(e.id));
+      for (const e of legacy) await saveFileHistoryEntry(e);
+      if (cancelled) return;
+      setHistoryEntries((current) => {
+        const byId = new Map<string, SavedInspectionHistoryEntry>();
+        for (const e of [...current, ...legacy, ...fromFiles]) {
+          const prev = byId.get(e.id);
+          if (!prev || prev.savedAtIso < e.savedAtIso) byId.set(e.id, e);
+        }
+        return [...byId.values()].sort((a, b) => b.savedAtIso.localeCompare(a.savedAtIso));
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Refs for clean non-overlapping polling & desktop manual-override protection
   const inFlightPollRef = useRef(false);
@@ -392,10 +422,11 @@ export const App: React.FC = () => {
   const onUpdateCheckStatus = isHistoryView ? noop : handleUpdateCheckStatus;
   const onResetChecks = isHistoryView ? noop : handleResetChecks;
 
-  const handleSaveToHistory = () => {
-    if (!effectiveLiveReport) return;
-    const entry: SavedInspectionHistoryEntry = {
-      id: `${effectiveLiveReport.id}-${Date.now().toString(36)}`,
+  /** Builds the history entry; `stableId` makes repeated saves of the same inspection update one entry. */
+  const buildHistoryEntry = (stableId?: string): SavedInspectionHistoryEntry | null => {
+    if (!effectiveLiveReport) return null;
+    return {
+      id: stableId ?? `${effectiveLiveReport.id}-${Date.now().toString(36)}`,
       savedAtIso: new Date().toISOString(),
       marketingName: effectiveLiveReport.identity.marketingName,
       modelCode: effectiveLiveReport.identity.modelCode,
@@ -411,17 +442,62 @@ export const App: React.FC = () => {
       expertNote,
       apkTelemetry: liveApkTelemetry,
     };
-    const nextList = [entry, ...historyEntries].slice(0, MAX_HISTORY_ITEMS);
-    setHistoryEntries(nextList);
-    saveHistoryToStorage(nextList);
+  };
+
+  const upsertHistoryEntry = (entry: SavedInspectionHistoryEntry) => {
+    setHistoryEntries((current) => {
+      const nextList = [entry, ...current.filter((e) => e.id !== entry.id)];
+      // browser storage keeps only the latest items; files keep the full archive
+      saveHistoryToStorage(nextList.slice(0, MAX_HISTORY_ITEMS));
+      return hasFileHistory() ? nextList : nextList.slice(0, MAX_HISTORY_ITEMS);
+    });
+    void saveFileHistoryEntry(entry);
+  };
+
+  const handleSaveToHistory = () => {
+    const entry = buildHistoryEntry();
+    if (!entry) return;
+    upsertHistoryEntry(entry);
     setJustSavedHistory(true);
     window.setTimeout(() => setJustSavedHistory(false), 2500);
   };
 
+  // Automatic save: once every physical check has an answer the inspection is stored without a
+  // click, and kept up to date (same entry) if anything changes afterwards.
+  const autoSaveSignatureRef = useRef('');
+  const inspectionComplete =
+    !!effectiveLiveReport &&
+    !effectiveLiveReport.isDemo &&
+    !isHistoryView &&
+    physicalChecks.every((c) => c.status !== 'unchecked');
+  useEffect(() => {
+    if (!inspectionComplete || !effectiveLiveReport) return;
+    const signature = JSON.stringify([
+      effectiveLiveReport.id,
+      effectiveLiveReport.score,
+      effectiveLiveReport.verdict,
+      physicalChecks.map((c) => c.status),
+      expertNote,
+      btkStatus,
+      imei1,
+      imei2,
+    ]);
+    if (signature === autoSaveSignatureRef.current) return;
+    const timer = window.setTimeout(() => {
+      const entry = buildHistoryEntry(`auto-${effectiveLiveReport.id}`.replace(/[^A-Za-z0-9._-]/g, '-'));
+      if (!entry) return;
+      autoSaveSignatureRef.current = signature;
+      upsertHistoryEntry(entry);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inspectionComplete, effectiveLiveReport, physicalChecks, expertNote, btkStatus, imei1, imei2]);
+
   const handleDeleteHistoryEntry = (id: string) => {
     const nextList = historyEntries.filter((e) => e.id !== id);
     setHistoryEntries(nextList);
-    saveHistoryToStorage(nextList);
+    saveHistoryToStorage(nextList.slice(0, MAX_HISTORY_ITEMS));
+    void deleteFileHistoryEntry(id);
     if (activeHistoryEntry?.id === id) {
       setActiveHistoryEntry(null);
     }
@@ -691,6 +767,7 @@ export const App: React.FC = () => {
             {activeTab === 'history' ? (
               <HistoryView
                 entries={historyEntries}
+                onOpenFolder={hasFileHistory() ? () => void openHistoryFolder() : undefined}
                 onOpenEntry={(entry) => {
                   setActiveHistoryEntry(entry);
                   setActiveTab('overview');

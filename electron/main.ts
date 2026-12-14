@@ -1,6 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import crypto from 'node:crypto';
 import {
   captureDeviceScreenshot,
   pollConnectedSamsungDevice,
@@ -251,7 +252,69 @@ ipcMain.handle('samcheck:open-external', async (_event, url: string) => {
   }
 });
 
-ipcMain.handle('samcheck:export-pdf', async (event, suggestedFileName: string) => {
+// ---------------------------------------------------------------- inspection history (files)
+// One JSON file per inspection under the user's app-data folder: survives cache clears, can be
+// backed up / copied, and is not limited by browser storage quotas.
+
+const HISTORY_ID_RE = /^[A-Za-z0-9._-]{1,160}$/;
+const MAX_HISTORY_FILES = 500;
+
+function historyDir(): string {
+  return path.join(app.getPath('userData'), 'history');
+}
+
+ipcMain.handle('samcheck:history-list', async () => {
+  try {
+    const dir = historyDir();
+    const names = (await fs.readdir(dir)).filter((n) => n.endsWith('.json'));
+    const entries: unknown[] = [];
+    for (const name of names) {
+      try {
+        entries.push(JSON.parse(await fs.readFile(path.join(dir, name), 'utf8')));
+      } catch {
+        // skip unreadable file
+      }
+    }
+    return entries
+      .filter((e): e is { savedAtIso: string } => !!e && typeof (e as { savedAtIso?: unknown }).savedAtIso === 'string')
+      .sort((a, b) => b.savedAtIso.localeCompare(a.savedAtIso))
+      .slice(0, MAX_HISTORY_FILES);
+  } catch {
+    return [];
+  }
+});
+
+ipcMain.handle('samcheck:history-save', async (_event, entry: { id?: unknown }) => {
+  if (!entry || typeof entry.id !== 'string' || !HISTORY_ID_RE.test(entry.id)) return { ok: false };
+  try {
+    const dir = historyDir();
+    await fs.mkdir(dir, { recursive: true });
+    const target = path.join(dir, `${entry.id}.json`);
+    const tmp = `${target}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(entry), 'utf8');
+    await fs.rename(tmp, target);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('samcheck:history-delete', async (_event, id: unknown) => {
+  if (typeof id !== 'string' || !HISTORY_ID_RE.test(id)) return { ok: false };
+  await fs.rm(path.join(historyDir(), `${id}.json`), { force: true }).catch(() => {});
+  return { ok: true };
+});
+
+ipcMain.handle('samcheck:history-open-folder', async () => {
+  await fs.mkdir(historyDir(), { recursive: true }).catch(() => {});
+  await shell.openPath(historyDir());
+});
+
+function sha256Hex(data: Buffer | string): string {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+ipcMain.handle('samcheck:export-pdf', async (event, suggestedFileName: string, reportJson?: string) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) {
     return { saved: false, error: 'Pencere bulunamadı.' };
@@ -285,7 +348,22 @@ ipcMain.handle('samcheck:export-pdf', async (event, suggestedFileName: string) =
       },
     });
     await fs.writeFile(result.filePath, pdfBuffer);
-    return { saved: true, filePath: result.filePath };
+
+    // Machine-readable copy + integrity fingerprints next to the PDF: anyone can later check
+    // that the report was not edited (sha256sum -c <file>.sha256.txt).
+    const base = result.filePath.replace(/\.pdf$/i, '');
+    const pdfName = path.basename(result.filePath);
+    const lines = [`${sha256Hex(pdfBuffer)}  ${pdfName}`];
+    let integrityCode = sha256Hex(pdfBuffer).slice(0, 16).toUpperCase();
+    if (typeof reportJson === 'string' && reportJson.length > 0 && reportJson.length < 20 * 1024 * 1024) {
+      const jsonPath = `${base}.json`;
+      await fs.writeFile(jsonPath, reportJson, 'utf8');
+      const jsonHash = sha256Hex(Buffer.from(reportJson, 'utf8'));
+      lines.push(`${jsonHash}  ${path.basename(jsonPath)}`);
+      integrityCode = jsonHash.slice(0, 16).toUpperCase();
+    }
+    await fs.writeFile(`${base}.sha256.txt`, lines.join('\n') + '\n', 'utf8');
+    return { saved: true, filePath: result.filePath, integrityCode };
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {

@@ -256,7 +256,7 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
             >
               <Trash2 size={15} />
               <span>
-                {runningKey === 'uninstall_apk' ? 'Kaldırılıyor...' : "APK'yı Telefondan Kaldır"}
+                {runningKey === 'uninstall_apk' ? 'Temizleniyor...' : 'Muayeneyi Bitir — Telefonu Temizle'}
               </span>
             </button>
           )}

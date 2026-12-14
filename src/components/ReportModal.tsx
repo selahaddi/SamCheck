@@ -95,10 +95,29 @@ export const ReportModal: React.FC<ReportModalProps> = ({
     const dateSlug = report.inspectedAtIso.slice(0, 10);
     const modelSlug = report.identity.modelCode.replace(/[^a-zA-Z0-9-]/g, '');
     const suggested = `SamCheck-Rapor-${modelSlug}-${dateSlug}.pdf`;
-    const res = await savePdfReport(suggested);
+    const reportJson = JSON.stringify(
+      {
+        format: 'samcheck-report/1',
+        exportedAtIso: new Date().toISOString(),
+        report,
+        physicalChecks,
+        expertNote,
+        apkTelemetry: apkTelemetry ?? null,
+        imei1,
+        imei2,
+        btkStatus,
+      },
+      null,
+      2
+    );
+    const res = await savePdfReport(suggested, reportJson);
     setIsSaving(false);
     if (res.saved && res.filePath) {
-      setFeedback(`PDF raporu kaydedildi: ${res.filePath}`);
+      setFeedback(
+        res.integrityCode
+          ? `PDF raporu kaydedildi: ${res.filePath} — Yanına veri kopyası (.json) ve değiştirilmediğini kanıtlayan bütünlük dosyası (.sha256.txt) da kaydedildi. Bütünlük kodu: ${res.integrityCode}`
+          : `PDF raporu kaydedildi: ${res.filePath}`
+      );
     } else if (res.error) {
       setFeedback(`Hata: ${res.error}`);
     }

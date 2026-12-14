@@ -33,6 +33,7 @@ import {
 } from '../src/shared/samsungDatabase';
 import { buildInspectionReport } from '../src/shared/riskEngine';
 import {
+  APK_TELEMETRY_PORT,
   ensureApkTelemetryServer,
   getLatestApkTelemetry,
   ingestApkTelemetryPayload,
@@ -1514,13 +1515,17 @@ export async function runForcedHardwareTest(
     }
 
     if (action === 'uninstall_apk') {
-      await runAdb(['-s', serial, 'uninstall', COMPANION_PACKAGE], 10000);
+      // End-of-inspection cleanup: nothing of SamCheck stays on the seller's phone
+      await runAdb(['-s', serial, 'uninstall', COMPANION_PACKAGE], 10000).catch(() => '');
+      await runAdb(['-s', serial, 'reverse', '--remove', `tcp:${APK_TELEMETRY_PORT}`], 4000).catch(() => '');
+      await runAdb(['-s', serial, 'shell', 'rm -f /data/local/tmp/samcheck* 2>/dev/null; true'], 4000).catch(() => '');
       cachedCompanionInstalled = false;
       resetApkTelemetry();
       return {
         ok: true,
         companionInstalled: false,
-        message: 'SamCheck Test APK telefondan tamamen kaldırıldı (cihaz temizlendi).',
+        message:
+          'Telefon temizlendi: SamCheck Test APK, test dosyaları ve bağlantı tüneli kaldırıldı. Son adım: telefonda Ayarlar > Geliştirici seçenekleri > "USB hata ayıklama" seçeneğini kapatın ve kabloyu çıkarın.',
       };
     }
 

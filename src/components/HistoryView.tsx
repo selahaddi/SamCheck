@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FileText, History, Search, Trash2 } from 'lucide-react';
+import { FileText, FolderOpen, History, Search, Trash2 } from 'lucide-react';
 import { SavedInspectionHistoryEntry } from '../shared/types';
 import { BTK_STATUS_LABELS } from '../shared/riskEngine';
 import { formatTurkishDateTime } from './ReportSheet';
@@ -8,12 +8,15 @@ interface HistoryViewProps {
   entries: SavedInspectionHistoryEntry[];
   onOpenEntry: (entry: SavedInspectionHistoryEntry) => void;
   onDeleteEntry: (id: string) => void;
+  /** Desktop only: opens the folder where every inspection is kept as a file */
+  onOpenFolder?: () => void;
 }
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
   entries,
   onOpenEntry,
   onDeleteEntry,
+  onOpenFolder,
 }) => {
   const [query, setQuery] = useState('');
 
@@ -42,8 +45,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               <h2>Ekspertiz Geçmişi &amp; Rapor Arşivi ({entries.length})</h2>
               <p className="card-subtitle">
                 Önceden kaydettiğiniz cihaz raporlarını arayabilir, tekrar açıp A4 PDF çıktısı
-                alabilirsiniz.
+                alabilirsiniz. Tüm testleri biten muayeneler otomatik kaydedilir.
               </p>
+              {onOpenFolder && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenFolder}>
+                  <FolderOpen size={14} /> Kayıt Klasörünü Aç
+                </button>
+              )}
             </div>
           </div>
 
