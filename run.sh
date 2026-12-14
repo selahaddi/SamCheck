@@ -2,49 +2,215 @@
 set -euo pipefail
 
 REPO_URL="https://github.com/selahaddi/SamCheck.git"
-INSTALL_DIR="${SAMCHECK_HOME:-$HOME/.samcheck}"
+ARCHIVE_URL="https://github.com/selahaddi/SamCheck/archive/refs/heads/main.tar.gz"
+SAMCHECK_HOME="${SAMCHECK_HOME:-$HOME/.samcheck}"
+APP_DIR="$SAMCHECK_HOME/app"
+NODE_DIR="$SAMCHECK_HOME/node"
+PT_DIR="$SAMCHECK_HOME/platform-tools"
+NODE_VERSION="v20.18.1"
 
-echo "============================================"
-echo "  SamCheck — Samsung Ekspertiz Başlatıcı"
-echo "============================================"
+OS_TYPE="$(uname -s)"
+ARCH_RAW="$(uname -m)"
 
-for cmd in git node npm; do
-  if ! command -v "$cmd" >/dev/null 2>&1; then
-    echo "Hata: '$cmd' kurulu değil. Lütfen önce $cmd kurun."
+echo "========================================================"
+echo "  SamCheck — Sıfırdan Otomatik Kurulum ve Başlatıcı"
+echo "========================================================"
+echo "Gerekli tüm araçlar (Git, Node.js, npm, ADB) kontrol edilecek"
+echo "ve eksik olanlar otomatik olarak kurulacaktır."
+echo ""
+
+mkdir -p "$SAMCHECK_HOME"
+
+# Prioritize previously installed portable tools
+if [ -d "$NODE_DIR/bin" ]; then
+  export PATH="$NODE_DIR/bin:$PATH"
+fi
+if [ -d "$PT_DIR" ]; then
+  export PATH="$PT_DIR:$PATH"
+fi
+
+# Helper: download file with curl or wget
+download_file() {
+  local url="$1"
+  local dest="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -L "$url" -o "$dest"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$dest" "$url"
+  else
+    echo "Hata: 'curl' veya 'wget' bulunamadı. Lütfen önce curl kurun."
     exit 1
   fi
-done
+}
 
-if ! command -v adb >/dev/null 2>&1; then
-  echo "Uyarı: 'adb' bulunamadı. Gerçek telefon okumak için android-tools / platform-tools kurmalısınız."
-  echo "  Ubuntu/Debian: sudo apt install adb"
-  echo "  macOS        : brew install android-platform-tools"
-fi
+# 1. Try installing system packages (git, curl, unzip, adb, Electron Linux libs) if missing
+install_system_prereqs() {
+  if [ "$OS_TYPE" = "Linux" ]; then
+    local need_sys=0
+    command -v git >/dev/null 2>&1 || need_sys=1
+    command -v unzip >/dev/null 2>&1 || need_sys=1
+    command -v curl >/dev/null 2>&1 || need_sys=1
+    command -v adb >/dev/null 2>&1 || need_sys=1
 
-NEED_BUILD=0
-if [ ! -d "$INSTALL_DIR/.git" ]; then
-  echo "[1/3] SamCheck indiriliyor ($INSTALL_DIR)..."
-  git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
-  NEED_BUILD=1
-else
-  cd "$INSTALL_DIR"
-  OLD_REV="$(git rev-parse HEAD)"
-  echo "[1/3] Güncellemeler kontrol ediliyor..."
-  git pull --ff-only origin main >/dev/null 2>&1 || true
-  NEW_REV="$(git rev-parse HEAD)"
-  if [ "$OLD_REV" != "$NEW_REV" ] || [ ! -d "$INSTALL_DIR/node_modules" ] || [ ! -f "$INSTALL_DIR/dist-electron/electron/main.js" ]; then
+    if [ "$need_sys" -eq 1 ]; then
+      echo "[1/5] Eksik sistem araçları (git / adb / unzip) kuruluyor..."
+      if command -v apt-get >/dev/null 2>&1; then
+        sudo apt-get update -y && sudo apt-get install -y git curl unzip ca-certificates adb || true
+      elif command -v dnf >/dev/null 2>&1; then
+        sudo dnf install -y git curl unzip android-tools || true
+      elif command -v pacman >/dev/null 2>&1; then
+        sudo pacman -Sy --noconfirm git curl unzip android-tools || true
+      elif command -v zypper >/dev/null 2>&1; then
+        sudo zypper --non-interactive install git curl unzip android-tools || true
+      fi
+    else
+      echo "[1/5] Temel sistem araçları zaten kurulu."
+    fi
+  elif [ "$OS_TYPE" = "Darwin" ]; then
+    if command -v brew >/dev/null 2>&1; then
+      command -v git >/dev/null 2>&1 || brew install git || true
+      command -v adb >/dev/null 2>&1 || brew install --cask android-platform-tools || true
+    fi
+    echo "[1/5] macOS ortamı kontrol edildi."
+  fi
+}
+
+# 2. Ensure Node.js >= 18 & npm (install portable official Node 20 LTS if missing or old)
+ensure_node_and_npm() {
+  local need_node=1
+  if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+    local major
+    major="$(node -v | sed 's/^v//' | cut -d. -f1)"
+    if [ "${major:-0}" -ge 18 ]; then
+      need_node=0
+      echo "[2/5] Node.js $(node -v) ve npm $(npm -v) hazır."
+    fi
+  fi
+
+  if [ "$need_node" -eq 1 ]; then
+    echo "[2/5] Node.js $NODE_VERSION ve npm otomatik indiriliyor (yönetici şifresi gerektirmez)..."
+    local node_os="linux"
+    local node_arch="x64"
+    [ "$OS_TYPE" = "Darwin" ] && node_os="darwin"
+    case "$ARCH_RAW" in
+      aarch64|arm64) node_arch="arm64" ;;
+      x86_64|amd64) node_arch="x64" ;;
+    esac
+
+    local node_tar="node-${NODE_VERSION}-${node_os}-${node_arch}.tar.gz"
+    local node_url="https://nodejs.org/dist/${NODE_VERSION}/${node_tar}"
+    local tmp_tar="$SAMCHECK_HOME/$node_tar"
+
+    download_file "$node_url" "$tmp_tar"
+    rm -rf "$NODE_DIR"
+    mkdir -p "$NODE_DIR"
+    tar -xzf "$tmp_tar" -C "$NODE_DIR" --strip-components=1
+    rm -f "$tmp_tar"
+
+    export PATH="$NODE_DIR/bin:$PATH"
+    echo "      Node.js $(node -v) ve npm $(npm -v) kuruldu."
+  fi
+}
+
+# 3. Ensure Google ADB (platform-tools) is available even without sudo/apt
+ensure_adb() {
+  if command -v adb >/dev/null 2>&1; then
+    echo "[3/5] ADB hazır ($(command -v adb))."
+    return
+  fi
+
+  echo "[3/5] Google Resmi Android ADB (platform-tools) indiriliyor..."
+  local pt_url="https://dl.google.com/android/repository/platform-tools-latest-linux.zip"
+  [ "$OS_TYPE" = "Darwin" ] && pt_url="https://dl.google.com/android/repository/platform-tools-latest-darwin.zip"
+
+  local tmp_zip="$SAMCHECK_HOME/platform-tools.zip"
+  download_file "$pt_url" "$tmp_zip"
+  rm -rf "$PT_DIR"
+  unzip -q -o "$tmp_zip" -d "$SAMCHECK_HOME"
+  rm -f "$tmp_zip"
+  chmod +x "$PT_DIR/adb" || true
+  export PATH="$PT_DIR:$PATH"
+  echo "      ADB kuruldu: $PT_DIR/adb"
+}
+
+# 4. Clone / Update SamCheck (or download tarball if git is unavailable)
+sync_samcheck_repo() {
+  NEED_BUILD=0
+  if command -v git >/dev/null 2>&1; then
+    if [ ! -d "$APP_DIR/.git" ]; then
+      echo "[4/5] SamCheck GitHub'dan indiriliyor ($APP_DIR)..."
+      rm -rf "$APP_DIR"
+      git clone --depth 1 "$REPO_URL" "$APP_DIR"
+      NEED_BUILD=1
+    else
+      cd "$APP_DIR"
+      local old_rev new_rev
+      old_rev="$(git rev-parse HEAD)"
+      echo "[4/5] SamCheck güncellemeleri kontrol ediliyor..."
+      git pull --ff-only origin main >/dev/null 2>&1 || true
+      new_rev="$(git rev-parse HEAD)"
+      if [ "$old_rev" != "$new_rev" ] || [ ! -d "$APP_DIR/node_modules" ] || [ ! -f "$APP_DIR/dist-electron/electron/main.js" ]; then
+        NEED_BUILD=1
+      fi
+    fi
+  else
+    echo "[4/5] Git bulunamadığı için SamCheck doğrudan arşiv olarak indiriliyor..."
+    local tmp_src="$SAMCHECK_HOME/samcheck-main.tar.gz"
+    download_file "$ARCHIVE_URL" "$tmp_src"
+    rm -rf "$APP_DIR"
+    mkdir -p "$APP_DIR"
+    tar -xzf "$tmp_src" -C "$APP_DIR" --strip-components=1
+    rm -f "$tmp_src"
     NEED_BUILD=1
   fi
-fi
 
-cd "$INSTALL_DIR"
-if [ "$NEED_BUILD" -eq 1 ]; then
-  echo "[2/3] Bağımlılıklar kuruluyor ve uygulama derleniyor..."
-  npm install --no-audit --no-fund
-  npm run build
-else
-  echo "[2/3] Uygulama zaten güncel, derleme atlanıyor."
-fi
+  cd "$APP_DIR"
+  if [ "$NEED_BUILD" -eq 1 ]; then
+    echo "      Uygulama bağımlılıkları kuruluyor ve derleniyor (ilk sefer ~30 sn)..."
+    npm install --no-audit --no-fund
+    npm run build
+  else
+    echo "      SamCheck zaten en güncel sürümde."
+  fi
+}
 
-echo "[3/3] SamCheck başlatılıyor..."
-exec node "$INSTALL_DIR/bin/samcheck.js" "$@"
+# 5. Install permanent `samcheck` terminal command & Linux Desktop App Entry
+install_shortcuts() {
+  mkdir -p "$HOME/.local/bin"
+  cat > "$HOME/.local/bin/samcheck" <<EOF
+#!/usr/bin/env bash
+export PATH="$NODE_DIR/bin:$PT_DIR:\$PATH"
+exec node "$APP_DIR/bin/samcheck.js" "\$@"
+EOF
+  chmod +x "$HOME/.local/bin/samcheck"
+
+  # Ensure ~/.local/bin is in shell profile for future terminals
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    if [ -f "$rc" ] && ! grep -q '.local/bin' "$rc" 2>/dev/null; then
+      echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$rc"
+    fi
+  done
+
+  if [ "$OS_TYPE" = "Linux" ]; then
+    mkdir -p "$HOME/.local/share/applications"
+    cat > "$HOME/.local/share/applications/samcheck.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=SamCheck
+Comment=Samsung İkinci El Cihaz Ekspertiz Uygulaması
+Exec=$HOME/.local/bin/samcheck
+Terminal=false
+Categories=Utility;System;
+EOF
+  fi
+}
+
+install_system_prereqs
+ensure_node_and_npm
+ensure_adb
+sync_samcheck_repo
+install_shortcuts
+
+echo "[5/5] Kurulum tamamlandı! Bundan sonra terminalden sadece 'samcheck' yazabilirsiniz."
+echo "      SamCheck açılıyor..."
+exec "$HOME/.local/bin/samcheck" "$@"

@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
+import os from 'node:os';
 import fs from 'node:fs';
 import {
   AdbPollState,
@@ -48,8 +49,24 @@ function resolveCompanionApkPath(): string {
   return candidates[0];
 }
 
+function resolveAdbExecutable(): string {
+  const exeName = process.platform === 'win32' ? 'adb.exe' : 'adb';
+  const home = os.homedir();
+  const samcheckHome = process.env.SAMCHECK_HOME || path.join(home, '.samcheck');
+  const candidates = [
+    path.join(samcheckHome, 'platform-tools', exeName),
+    path.join(home, '.samcheck', 'platform-tools', exeName),
+    path.join(__dirname, '..', '..', 'platform-tools', exeName),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return exeName;
+}
+
 async function runAdb(args: string[], timeoutMs = 8000): Promise<string> {
-  const { stdout } = await execFileAsync('adb', args, {
+  const adbBin = resolveAdbExecutable();
+  const { stdout } = await execFileAsync(adbBin, args, {
     timeout: timeoutMs,
     maxBuffer: 6 * 1024 * 1024,
   });

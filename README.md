@@ -4,37 +4,39 @@
 
 ---
 
-## Herhangi Bir Bilgisayardan Terminal ile Hemen Çalıştırma
+## Sıfır Bilgiyle Tek Satırda Otomatik Kurulum ve Başlatma
 
-> **Gereksinimler:** Bilgisayarda `Node.js` (v18+), `git` ve `adb` (`android-tools` / `platform-tools`) kurulu olması yeterlidir. İmzalı Android test APK'sı (`resources/samcheck-companion.apk`) depoda hazır geldiği için başka bilgisayarlarda Android SDK veya Java kurmanıza gerek yoktur.
+Bilgisayarda **Git, Node.js, npm veya ADB kurulu olmasa bile** aşağıdaki tek satırlık komut eksik olan tüm araçları otomatik olarak kurar, SamCheck'i hazırlar, **Masaüstü / Uygulama kısayolu** ile **`samcheck` terminal komutunu** oluşturur ve uygulamayı açar. *(İmzalı Android test APK'sı depoda hazır olduğu için Java veya Android SDK gerekmez.)*
 
-### Yöntem 1: Tek Satırda İndir, Güncelle ve Aç (Linux / macOS)
-Herhangi bir cihazda terminalden şu tek satırı çalıştırmanız yeterlidir (ilk seferde `~/.samcheck` klasörüne kurar, sonraki çalıştırmalarda otomatik günceller ve saniyeler içinde açar):
+### Windows 10 / 11 (PowerShell)
+Başlat menüsünden **PowerShell**'i açıp şu tek satırı yapıştırıp Enter'a basın:
+
+```powershell
+irm https://raw.githubusercontent.com/selahaddi/SamCheck/main/install.ps1 | iex
+```
+> **Not:** Windows'ta Samsung telefonun USB'den tanınması için bilgisayarda Samsung USB sürücüsü yoksa [Samsung Android USB Driver](https://developer.samsung.com/android-usb-driver) kurulu olmalıdır (çoğu Windows 10/11 bilgisayarda Windows Update otomatik yükler).
+
+### Linux (Ubuntu / Debian / Pardus / Fedora / Arch) ve macOS (Terminal)
+Terminali açıp şu tek satırı yapıştırıp Enter'a basın:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/selahaddi/SamCheck/main/run.sh | bash
 ```
 
-### Yöntem 2: Kalıcı `samcheck` Komutu Olarak Kurma (Linux / macOS / Windows)
-Bir kez kurduktan sonra herhangi bir klasörden sadece `samcheck` yazarak çağırabilirsiniz:
+---
+
+## Kurulumdan Sonra İstediğiniz Zaman Çalıştırma
+
+İlk kurulum tamamlandıktan sonra bilgisayarın herhangi bir yerinden:
+- **Masaüstü / Uygulamalar menüsünden** `SamCheck` simgesine tıklayabilir, veya
+- Herhangi bir terminalden şu komutları çağırabilirsiniz:
 
 ```bash
-npm install -g git+https://github.com/selahaddi/SamCheck.git
-
-# Masaüstü arayüzünü açmak için:
-samcheck
-
-# Arayüz açmadan bağlı Samsung telefonun özetini doğrudan terminalde görmek için:
-samcheck --cli
+samcheck          # Masaüstü ekspertiz arayüzünü açar
+samcheck --cli    # Pencere açmadan bağlı telefonun özet raporunu terminalde gösterir
 ```
 
-### Yöntem 3: Klasik Klonlama
-```bash
-git clone https://github.com/selahaddi/SamCheck.git
-cd SamCheck
-npm install
-npm start
-```
+Güncelleme almak istediğinizde yukarıdaki tek satırlık komutu tekrar çalıştırmanız yeterlidir; yalnızca yeni sürüm varsa günceller, yoksa doğrudan açar.
 
 ---
 
