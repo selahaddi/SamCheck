@@ -165,7 +165,7 @@ if (-not $repoReady) {
 $electronPathTxt = Join-Path $AppDir 'node_modules\electron\path.txt'
 $electronExeValid = $false
 if (Test-Path $electronPathTxt) {
-    $relExe = (Get-Content $electronPathTxt -Raw).Trim()
+    $relExe = "$((Get-Content $electronPathTxt -Raw -ErrorAction SilentlyContinue))".Trim()
     if ($relExe -and (Test-Path (Join-Path $AppDir "node_modules\electron\dist\$relExe"))) {
         $electronExeValid = $true
     }
@@ -223,6 +223,7 @@ if ($needBuild) {
             $elTmpZip = Join-Path $SamCheckHome "electron-v$elVer-win32-$elArch.zip"
 
             Invoke-WebRequest -Uri $elZipUrl -OutFile $elTmpZip -UseBasicParsing
+            Get-Process -Name electron -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             if (Test-Path $elDistDir) { Remove-Item -Recurse -Force $elDistDir -ErrorAction SilentlyContinue }
             New-Item -ItemType Directory -Force -Path $elDistDir | Out-Null
             Expand-Archive -Path $elTmpZip -DestinationPath $elDistDir -Force
@@ -250,7 +251,7 @@ if ($needBuild) {
     Write-Host '      SamCheck zaten en guncel surumde.' -ForegroundColor Green
 }
 
-# 5. Create permanent `samcheck` CLI wrapper, silent GUI launcher, User PATH & Desktop Shortcut
+# 5. Create permanent `samcheck` CLI wrapper, User PATH & Native Desktop Shortcut (no VBS/CMD flash!)
 Write-Host '[5/5] Masaustu kisayolu ve terminal komutu olusturuluyor...' -ForegroundColor Yellow
 $cmdPath = Join-Path $BinDir 'samcheck.cmd'
 $cmdContent = @'
@@ -261,16 +262,6 @@ node.exe "%SC_HOME%\app\bin\samcheck.js" %*
 '@
 Set-Content -Path $cmdPath -Value $cmdContent -Encoding ASCII
 
-# Windowless VBS launcher for Desktop shortcut (encoding-safe via WScript.ScriptFullName, no black CMD window!)
-$vbsPath = Join-Path $BinDir 'samcheck-gui.vbs'
-$vbsContent = @'
-Set fso = CreateObject("Scripting.FileSystemObject")
-binDir = fso.GetParentFolderName(WScript.ScriptFullName)
-Set WshShell = CreateObject("WScript.Shell")
-WshShell.Run """" & binDir & "\samcheck.cmd""", 0, False
-'@
-Set-Content -Path $vbsPath -Value $vbsContent -Encoding ASCII
-
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if ($null -eq $userPath) { $userPath = '' }
 if ($userPath -notlike "*$BinDir*") {
@@ -280,18 +271,21 @@ if ($env:Path -notlike "*$BinDir*") {
     $env:Path = "$BinDir;$env:Path"
 }
 
+$electronExePath = Join-Path $AppDir 'node_modules\electron\dist\electron.exe'
+
 try {
     $desktop = [Environment]::GetFolderPath('Desktop')
     $shortcutPath = Join-Path $desktop 'SamCheck.lnk'
-    $electronExePath = Join-Path $AppDir 'node_modules\electron\dist\electron.exe'
     $ws = New-Object -ComObject WScript.Shell
     $sc = $ws.CreateShortcut($shortcutPath)
-    $sc.TargetPath = 'wscript.exe'
-    $sc.Arguments = """$vbsPath"""
-    $sc.WorkingDirectory = $AppDir
     if (Test-Path $electronExePath) {
+        $sc.TargetPath = $electronExePath
+        $sc.Arguments = "`"$AppDir`""
         $sc.IconLocation = "$electronExePath,0"
+    } else {
+        $sc.TargetPath = $cmdPath
     }
+    $sc.WorkingDirectory = $AppDir
     $sc.Description = 'SamCheck - Samsung Ikinci El Cihaz Ekspertiz Uygulamasi'
     $sc.Save()
     Write-Host "      Masaustu kisayolu hazir: $shortcutPath" -ForegroundColor Green
@@ -318,4 +312,8 @@ Write-Host '- Masaustundeki "SamCheck" simgesine cift tiklayarak veya' -Foregrou
 Write-Host '- Terminalde "samcheck" (ozet icin "samcheck --cli") yazarak acabilirsiniz.' -ForegroundColor Green
 Write-Host 'SamCheck aciliyor...' -ForegroundColor Cyan
 
-Start-Process -FilePath 'wscript.exe' -ArgumentList """$vbsPath"""
+if (Test-Path $electronExePath) {
+    Start-Process -FilePath $electronExePath -ArgumentList "`"$AppDir`"" -WorkingDirectory $AppDir
+} else {
+    & $cmdPath
+}
