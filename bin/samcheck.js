@@ -243,13 +243,50 @@ if (args.includes('--cli') || args.includes('--check')) {
 } else {
   ensurePostinstallBinaries();
   const electronPath = require('electron');
-  const electronArgs = process.platform === 'linux' ? ['--no-sandbox', rootDir] : [rootDir];
+  launchElectron(electronPath, linuxNeedsNoSandbox());
+}
+
+/**
+ * Chromium's sandbox protects the PC from web content (e.g. the e-Devlet window). It is only
+ * disabled on Linux when it cannot start: no setuid chrome-sandbox AND user namespaces blocked
+ * (Ubuntu 23.10+ AppArmor). SAMCHECK_NO_SANDBOX=1 forces it off.
+ */
+function linuxNeedsNoSandbox() {
+  if (process.platform !== 'linux') return false;
+  if (process.env.SAMCHECK_NO_SANDBOX === '1') return true;
+  try {
+    const st = fs.statSync(path.join(rootDir, 'node_modules', 'electron', 'dist', 'chrome-sandbox'));
+    if (st.uid === 0 && (st.mode & 0o4000) !== 0) return false;
+  } catch {
+    // no chrome-sandbox helper: rely on user namespaces below
+  }
+  const read = (p) => {
+    try {
+      return fs.readFileSync(p, 'utf8').trim();
+    } catch {
+      return null;
+    }
+  };
+  if (read('/proc/sys/kernel/apparmor_restrict_unprivileged_userns') === '1') return true;
+  if (read('/proc/sys/kernel/unprivileged_userns_clone') === '0') return true;
+  return false;
+}
+
+function launchElectron(electronPath, noSandbox) {
+  const electronArgs = noSandbox ? ['--no-sandbox', rootDir] : [rootDir];
+  const startedAt = Date.now();
   const child = spawn(electronPath, electronArgs, {
     cwd: rootDir,
     stdio: 'inherit',
     windowsHide: false,
   });
   child.on('exit', (code) => {
+    // Sandbox start-up failure crashes within seconds: retry once without it instead of failing
+    if (process.platform === 'linux' && !noSandbox && code && Date.now() - startedAt < 8000) {
+      console.log('[SamCheck] Güvenli mod (sandbox) bu sistemde açılamadı; uyumluluk modunda yeniden başlatılıyor...');
+      launchElectron(electronPath, true);
+      return;
+    }
     process.exit(code ?? 0);
   });
 }

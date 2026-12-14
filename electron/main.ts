@@ -14,6 +14,64 @@ import { EDEVLET_IMEI_URL } from '../src/shared/riskEngine';
 let mainWindow: BrowserWindow | null = null;
 let edevletWindow: BrowserWindow | null = null;
 
+/** Only one SamCheck at a time: two copies would fight over ADB and the telemetry port. */
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
+
+/** e-Devlet login (giris.turkiye.gov.tr) and IMEI query pages are the only sites that window may show. */
+export function isAllowedEdevletUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === 'https:' && (u.hostname === 'turkiye.gov.tr' || u.hostname.endsWith('.turkiye.gov.tr'));
+  } catch {
+    return false;
+  }
+}
+
+function isHttpsUrl(rawUrl: string): boolean {
+  try {
+    return new URL(rawUrl).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Navigation lock-down for every window:
+ * - the app window may never navigate away from the bundled UI,
+ * - the e-Devlet window stays on *.turkiye.gov.tr,
+ * - pop-ups are never opened inside the app; https links go to the user's normal browser.
+ */
+app.on('web-contents-created', (_event, contents) => {
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isHttpsUrl(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  contents.on('will-navigate', (event, url) => {
+    const isEdevlet = edevletWindow && !edevletWindow.isDestroyed() && contents === edevletWindow.webContents;
+    if (isEdevlet) {
+      if (!isAllowedEdevletUrl(url)) event.preventDefault();
+      return;
+    }
+    const devUrl = process.env.ELECTRON_DEV_URL;
+    const current = contents.getURL();
+    const sameApp = devUrl ? url.startsWith(devUrl) : url.startsWith('file://') && current.startsWith('file://');
+    if (!sameApp) {
+      event.preventDefault();
+      if (isHttpsUrl(url)) shell.openExternal(url);
+    }
+  });
+  contents.on('will-attach-webview', (event) => event.preventDefault());
+});
+
 function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -27,6 +85,8 @@ function createMainWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
     },
   });
 
@@ -137,7 +197,7 @@ ipcMain.handle('samcheck:open-edevlet-window', async (_event, imei?: string) => 
 });
 
 ipcMain.handle('samcheck:open-external', async (_event, url: string) => {
-  if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
+  if (typeof url === 'string' && isHttpsUrl(url)) {
     await shell.openExternal(url);
   }
 });

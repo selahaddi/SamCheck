@@ -43,6 +43,25 @@ download_file() {
   fi
 }
 
+# Verify a Node.js archive against the release's official SHASUMS256.txt (catches broken downloads)
+verify_node_archive() {
+  local file="$1" name="$2" sums expected actual
+  sums="$SAMCHECK_HOME/SHASUMS256.txt"
+  download_file "https://nodejs.org/dist/${NODE_VERSION}/SHASUMS256.txt" "$sums"
+  expected="$(grep " ${name}\$" "$sums" | awk '{print $1}')"
+  rm -f "$sums"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$file" | awk '{print $1}')"
+  else
+    actual="$(shasum -a 256 "$file" | awk '{print $1}')"
+  fi
+  if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    rm -f "$file"
+    echo "Hata: İndirilen Node.js dosyası resmi SHA256 özetiyle uyuşmuyor (eksik/bozuk indirme). Komutu tekrar çalıştırın."
+    exit 1
+  fi
+}
+
 # 1. Try installing system packages (git, curl, unzip, adb, Electron Linux libs) if missing
 install_system_prereqs() {
   if [ "$OS_TYPE" = "Linux" ]; then
@@ -102,6 +121,7 @@ ensure_node_and_npm() {
     local tmp_tar="$SAMCHECK_HOME/$node_tar"
 
     download_file "$node_url" "$tmp_tar"
+    verify_node_archive "$tmp_tar" "$node_tar"
     rm -rf "$NODE_DIR"
     mkdir -p "$NODE_DIR"
     tar -xzf "$tmp_tar" -C "$NODE_DIR" --strip-components=1
@@ -147,8 +167,11 @@ sync_samcheck_repo() {
       local old_rev new_rev
       old_rev="$(git rev-parse HEAD 2>/dev/null || echo '')"
       echo "[4/5] SamCheck güncellemeleri kontrol ediliyor..."
-      git fetch origin main --quiet 2>/dev/null || true
-      git reset --hard origin/main --quiet 2>/dev/null || true
+      if git fetch origin main --quiet 2>/dev/null; then
+        git reset --hard origin/main --quiet 2>/dev/null || echo "      UYARI: Güncelleme uygulanamadı; mevcut sürümle devam ediliyor."
+      else
+        echo "      UYARI: Güncelleme kontrol edilemedi (internet?). Mevcut sürümle devam ediliyor."
+      fi
       new_rev="$(git rev-parse HEAD 2>/dev/null || echo '')"
       if [ "$old_rev" != "$new_rev" ] || [ ! -d "$APP_DIR/node_modules" ] || [ ! -f "$APP_DIR/dist-electron/electron/main.js" ] || [ ! -f "$APP_DIR/dist/index.html" ]; then
         NEED_BUILD=1
@@ -168,7 +191,12 @@ sync_samcheck_repo() {
   cd "$APP_DIR"
   if [ "$NEED_BUILD" -eq 1 ]; then
     echo "      Uygulama bağımlılıkları kuruluyor ve derleniyor (ilk sefer ~30 sn)..."
-    npm install --no-audit --no-fund
+    # npm ci installs exactly the versions in package-lock.json (reproducible); fall back to install
+    if [ -f package-lock.json ]; then
+      npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+    else
+      npm install --no-audit --no-fund
+    fi
     for esb in "$APP_DIR/node_modules/esbuild/install.js" "$APP_DIR/node_modules/vite/node_modules/esbuild/install.js"; do
       if [ -f "$esb" ] && [ ! -f "$(dirname "$esb")/bin/esbuild" ]; then
         node "$esb" || true
@@ -182,8 +210,30 @@ sync_samcheck_repo() {
       fi
     fi
     npm run build
+    enable_electron_sandbox
   else
     echo "      SamCheck zaten en güncel sürümde."
+  fi
+}
+
+# Linux: Chromium's sandbox needs either unprivileged user namespaces or a setuid chrome-sandbox.
+# Ubuntu 23.10+ blocks user namespaces via AppArmor, so offer to make chrome-sandbox setuid root
+# (the officially documented fix). If that is declined, the launcher falls back to --no-sandbox.
+enable_electron_sandbox() {
+  [ "$OS_TYPE" = "Linux" ] || return 0
+  local sb="$APP_DIR/node_modules/electron/dist/chrome-sandbox"
+  [ -f "$sb" ] || return 0
+  local restricted=0
+  if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = "1" ]; then
+    restricted=1
+  fi
+  if [ -f /proc/sys/kernel/unprivileged_userns_clone ] && [ "$(cat /proc/sys/kernel/unprivileged_userns_clone)" = "0" ]; then
+    restricted=1
+  fi
+  [ "$restricted" -eq 1 ] || return 0
+  if command -v sudo >/dev/null 2>&1; then
+    echo "      Güvenli tarayıcı korumasını (sandbox) etkinleştirmek için yönetici şifresi istenebilir..."
+    sudo chown root:root "$sb" && sudo chmod 4755 "$sb" || echo "      UYARI: Sandbox etkinleştirilemedi; uygulama korumasız modda açılacak."
   fi
 }
 

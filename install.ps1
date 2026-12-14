@@ -16,6 +16,27 @@ $NodeDir = Join-Path $SamCheckHome 'node'
 $PtDir = Join-Path $SamCheckHome 'platform-tools'
 $BinDir = Join-Path $SamCheckHome 'bin'
 
+# Only stop SamCheck's OWN Electron (inside $AppDir); other Electron-based programs are left alone.
+function Stop-SamCheckElectron {
+    Get-Process -Name electron -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($AppDir, [System.StringComparison]::OrdinalIgnoreCase) } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+# Verifies a downloaded Node.js archive against the official SHASUMS256.txt of that release.
+function Test-NodeArchiveHash([string]$ArchivePath, [string]$ArchiveName) {
+    try {
+        $sums = (Invoke-WebRequest -Uri "https://nodejs.org/dist/$NodeVersion/SHASUMS256.txt" -UseBasicParsing -ErrorAction Stop).Content
+        $line = ($sums -split "`n") | Where-Object { $_ -match ("\s" + [regex]::Escape($ArchiveName) + "\s*$") } | Select-Object -First 1
+        if (-not $line) { return $false }
+        $expected = ($line -split '\s+')[0].Trim().ToLower()
+        $actual = (Get-FileHash -Algorithm SHA256 -Path $ArchivePath).Hash.ToLower()
+        return ($expected -eq $actual)
+    } catch {
+        return $false
+    }
+}
+
 Write-Host '========================================================' -ForegroundColor Cyan
 Write-Host '  SamCheck - Windows Sifirdan Otomatik Kurulum' -ForegroundColor Cyan
 Write-Host '========================================================' -ForegroundColor Cyan
@@ -89,6 +110,10 @@ if ($needNode) {
     Write-Host "      Node.js $NodeVersion ($arch) indiriliyor..."
     try {
         Invoke-WebRequest -Uri $nodeUrl -OutFile $tmpNodeZip -UseBasicParsing -ErrorAction Stop
+        if (-not (Test-NodeArchiveHash $tmpNodeZip $nodeZipName)) {
+            Remove-Item -Force $tmpNodeZip -ErrorAction SilentlyContinue
+            throw 'Indirilen Node.js dosyasi resmi SHA256 ozetiyle uyusmuyor (eksik/bozuk indirme).'
+        }
         if (Test-Path $NodeDir) { Remove-Item -Recurse -Force $NodeDir -ErrorAction Stop }
         $extractTmp = Join-Path $SamCheckHome 'node_tmp'
         if (Test-Path $extractTmp) { Remove-Item -Recurse -Force $extractTmp -ErrorAction Stop }
@@ -134,7 +159,7 @@ if (-not (Get-Command adb.exe -ErrorAction SilentlyContinue)) {
 # 4. Download / Update SamCheck & Build
 Write-Host '[4/5] SamCheck indiriliyor ve hazirlaniyor...' -ForegroundColor Yellow
 # Close any running SamCheck Electron instance first so locked files don't break updates/npm install
-Get-Process -Name electron -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Stop-SamCheckElectron
 $needBuild = $false
 $repoReady = $false
 
@@ -151,7 +176,14 @@ if (Get-Command git.exe -ErrorAction SilentlyContinue) {
         try {
             $oldRev = (& git.exe rev-parse HEAD 2>$null)
             & git.exe fetch origin main --quiet 2>$null | Out-Null
-            & git.exe reset --hard origin/main --quiet 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host '      UYARI: Guncelleme kontrol edilemedi (internet?). Mevcut surumle devam ediliyor.' -ForegroundColor Yellow
+            } else {
+                & git.exe reset --hard origin/main --quiet 2>$null | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Host '      UYARI: Guncelleme uygulanamadi; mevcut surumle devam ediliyor.' -ForegroundColor Yellow
+                }
+            }
             $newRev = (& git.exe rev-parse HEAD 2>$null)
             $repoReady = Test-Path (Join-Path $AppDir 'package.json')
         } finally {
@@ -201,7 +233,13 @@ if ($needBuild) {
     Write-Host '      Bagimliliklar kontrol ediliyor ve derleniyor...'
     Push-Location $AppDir
     try {
-        & npm.cmd install --no-audit --no-fund
+        # npm ci installs the exact versions in package-lock.json (reproducible); fall back to install
+        if (Test-Path (Join-Path $AppDir 'package-lock.json')) {
+            & npm.cmd ci --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { & npm.cmd install --no-audit --no-fund }
+        } else {
+            & npm.cmd install --no-audit --no-fund
+        }
         if ($LASTEXITCODE -ne 0) {
             Write-Host '      HATA: npm.cmd install tamamlanamadi.' -ForegroundColor Red
             return
@@ -247,7 +285,7 @@ if ($needBuild) {
                 $elTmpZip = Join-Path $SamCheckHome "electron-v$elVer-win32-$elArch.zip"
 
                 Invoke-WebRequest -Uri $elZipUrl -OutFile $elTmpZip -UseBasicParsing -ErrorAction Stop
-                Get-Process -Name electron -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                Stop-SamCheckElectron
                 if (Test-Path $elDistDir) { Remove-Item -Recurse -Force $elDistDir -ErrorAction SilentlyContinue }
                 New-Item -ItemType Directory -Force -Path $elDistDir | Out-Null
                 Expand-Archive -Path $elTmpZip -DestinationPath $elDistDir -Force -ErrorAction Stop
