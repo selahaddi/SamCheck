@@ -145,11 +145,12 @@ sync_samcheck_repo() {
     else
       cd "$APP_DIR"
       local old_rev new_rev
-      old_rev="$(git rev-parse HEAD)"
+      old_rev="$(git rev-parse HEAD 2>/dev/null || echo '')"
       echo "[4/5] SamCheck güncellemeleri kontrol ediliyor..."
-      git pull --ff-only origin main >/dev/null 2>&1 || true
-      new_rev="$(git rev-parse HEAD)"
-      if [ "$old_rev" != "$new_rev" ] || [ ! -d "$APP_DIR/node_modules" ] || [ ! -f "$APP_DIR/dist-electron/electron/main.js" ]; then
+      git fetch origin main --quiet 2>/dev/null || true
+      git reset --hard origin/main --quiet 2>/dev/null || true
+      new_rev="$(git rev-parse HEAD 2>/dev/null || echo '')"
+      if [ "$old_rev" != "$new_rev" ] || [ ! -d "$APP_DIR/node_modules" ] || [ ! -f "$APP_DIR/dist-electron/electron/main.js" ] || [ ! -f "$APP_DIR/dist/index.html" ]; then
         NEED_BUILD=1
       fi
     fi
@@ -189,6 +190,8 @@ sync_samcheck_repo() {
 # 5. Install permanent `samcheck` terminal command & Linux Desktop App Entry
 install_shortcuts() {
   mkdir -p "$HOME/.local/bin"
+  # Remove any previous symlink so redirection never overwrites $APP_DIR/bin/samcheck.js
+  rm -f "$HOME/.local/bin/samcheck"
   cat > "$HOME/.local/bin/samcheck" <<EOF
 #!/usr/bin/env bash
 export PATH="$NODE_DIR/bin:$PT_DIR:\$PATH"
