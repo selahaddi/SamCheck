@@ -133,7 +133,8 @@ if ($needNode) {
 
 # 3. Ensure Google Official ADB (platform-tools-latest-windows.zip)
 Write-Host '[3/5] Android ADB (platform-tools) kontrol ediliyor...' -ForegroundColor Yellow
-if (-not (Get-Command adb.exe -ErrorAction SilentlyContinue)) {
+# Always use SamCheck's own, up-to-date ADB: an old adb.exe left by another program can fail on new phones.
+if (-not (Test-Path (Join-Path $PtDir 'adb.exe'))) {
     $ptUrl = 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip'
     $tmpPtZip = Join-Path $SamCheckHome 'platform-tools.zip'
     Write-Host '      Google Resmi Android ADB indiriliyor...'
@@ -160,6 +161,13 @@ if (-not (Get-Command adb.exe -ErrorAction SilentlyContinue)) {
 Write-Host '[4/5] SamCheck indiriliyor ve hazirlaniyor...' -ForegroundColor Yellow
 # Close any running SamCheck Electron instance first so locked files don't break updates/npm install
 Stop-SamCheckElectron
+# The ADB server keeps running after SamCheck closes and may hold the app folder open; stop it so updates can replace files.
+$ownAdb = Join-Path $PtDir 'adb.exe'
+if (Test-Path $ownAdb) { & $ownAdb kill-server 2>$null | Out-Null }
+Get-Process -Name adb -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -and $_.Path.StartsWith($SamCheckHome, [System.StringComparison]::OrdinalIgnoreCase) } |
+    Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 500
 $needBuild = $false
 $repoReady = $false
 

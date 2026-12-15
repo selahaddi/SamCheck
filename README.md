@@ -12,7 +12,7 @@ Bilgisayarda **Git, Node.js, npm veya ADB kurulu olmasa bile** aşağıdaki tek 
 Başlat menüsünden **PowerShell**'i açıp şu tek satırı yapıştırıp Enter'a basın:
 
 ```powershell
-irm https://raw.githubusercontent.com/selahaddi/SamCheck/main/install.ps1 | iex
+[Net.ServicePointManager]::SecurityProtocol='Tls12'; irm https://raw.githubusercontent.com/selahaddi/SamCheck/main/install.ps1 | iex
 ```
 > **Not:** Windows'ta Samsung telefonun USB'den tanınması için bilgisayarda Samsung USB sürücüsü yoksa [Samsung Android USB Driver](https://developer.samsung.com/android-usb-driver) kurulu olmalıdır (çoğu Windows 10/11 bilgisayarda Windows Update otomatik yükler).
 
