@@ -14,7 +14,11 @@ Başlat menüsünden **PowerShell**'i açıp şu tek satırı yapıştırıp Ent
 ```powershell
 [Net.ServicePointManager]::SecurityProtocol='Tls12'; irm https://raw.githubusercontent.com/selahaddi/SamCheck/main/install.ps1 | iex
 ```
-> **Not:** Windows'ta Samsung telefonun USB'den tanınması için bilgisayarda Samsung USB sürücüsü yoksa [Samsung Android USB Driver](https://developer.samsung.com/android-usb-driver) kurulu olmalıdır (çoğu Windows 10/11 bilgisayarda Windows Update otomatik yükler).
+> **Windows Kurulum Notları:**
+> - **Otomatik Kurulum:** Git, Node.js v22 (SHA-256 doğrulamalı), npm, Google Resmi ADB ve Electron motoru eksikse otomatik kurulur; **Masaüstü**, **Başlat Menüsü** ve **`samcheck`** terminal komutu oluşturulur.
+> - **Samsung USB Sürücüsü:** Telefon kabloyla takıldığında algılanmazsa [Samsung Android USB Driver](https://developer.samsung.com/android-usb-driver) kurulmalıdır (çoğu Windows 10/11 bilgisayarda Windows Update otomatik yükler).
+> - **Yeni Terminal Penceresi:** İlk kurulumdan sonra `samcheck` komutunu terminalden kullanmak için yeni bir PowerShell/CMD penceresi açmanız yeterlidir (veya doğrudan Masaüstü / Başlat Menüsü simgesine tıklayabilirsiniz).
+> - **Güncelleme:** Aynı tek satırlık komutu tekrar çalıştırdığınızda açık SamCheck/ADB kilitleri güvenle kapatılır ve yalnızca yeni sürüm varsa güncellenir.
 
 ### Linux (Ubuntu / Debian / Pardus / Fedora / Arch) ve macOS (Terminal)
 Terminali açıp şu tek satırı yapıştırıp Enter'a basın:
@@ -46,11 +50,14 @@ Güncelleme almak istediğinizde yukarıdaki tek satırlık komutu tekrar çalı
 2. **Kimlik ve Menşei (TR / Yurtdışı):** Seri numarasından üretim ay/yılını çözer; hem `CSC` kodundan (`TUR` vs `EUX`/`MID`/`XSG` vb.) hem de donanım model sonekinden (`U`, `N`, `0` vb.) Türkiye garantili / yurtdışı ayrımını yapar ve tek tıkla **e-Devlet IMEI Sorgulama** sayfasını açar.
 3. **Güvenlik ve Müdahale:** Knox sayacı (`0x0` / `0x1`), Bootloader kilidi, Root ve resmi yazılım kontrolü.
 4. **Ekran ve Donanım Orijinalliği:** Modelin fabrika yenileme hızıyla (`60`/`90`/`120 Hz`) takılı ekranı karşılaştırır, ekran altı parmak izi `Sensor UID` / `EFS UID` kalibrasyon eşleşmesini ve dokunmatik çip üreticisini (`MELFAS`, `SEC`, `STM` vb.) okur.
-5. **Yerel Android Yardımcı Test APK'sı (`com.samcheck.companion` v3.1.2):**
+5. **Yerel Android Yardımcı Test APK'sı (`com.samcheck.companion` v3.3.1):**
    - Tek tıkla USB üzerinden telefona kurulur (izinler otomatik tanımlanır) ve iş bitince tek tıkla telefondan silinir.
    - Çentik dahil %100 parlaklık Saf Siyah (LCD sızıntısı) / AMOLED Yanık testi, `*#0*#` çapraz (`X`) ızgara & 10 parmak dokunmatik, ekran altı yakınlık/ışık/jiroskop sensörleri, üst ahize vs ana hoparlör, canlı mikrofon `dB`, yan ses tuşları, titreşim, kamera `OIS`, arka fener ve barometre kasa vakum testi içerir.
    - Her test sonucu çift kanallı USB senkronizasyonuyla anında masaüstüne ve **Resmi A4 PDF Ekspertiz Raporu**na işlenir.
-6. **Tek Tıkla Otomatik Ekspertiz:** APK'yı kurar; kamera, titreşim, hoparlör↔mikrofon, RAM, depolama ve pil yük testini kendisi yapar. Pil adımında telefon ne zaman kabloyu **ÇIKARMANIZ** ve ne zaman **TEKRAR TAKMANIZ** gerektiğini yazıyla ve titreşimle söyler.
+6. **Tek Tıkla Otomatik & Yönlendirmeli Ekspertiz (v3.3):**
+   - APK'yı otomatik kurar; kamera, titreşim, hoparlör↔mikrofon, üst ahize, üst mikrofon, arka fener, RAM, depolama ve pil yük testini kendisi yapar.
+   - Yan ses tuşları (hangi tuşun algılanmadığını ayrı ayrı bildirir), sensörler ve kasa/barometre kontrolleri telefonun yönlendirdiği adımlarla algılanır; otomatik doğrulanan maddeler hem masaüstünde hem telefonda elle onay listesinden kalkar.
+   - Pil yük adımında telefon ne zaman kabloyu **ÇIKARMANIZ** ve ne zaman **TEKRAR TAKMANIZ** gerektiğini yazıyla ve titreşimle söyler; yeniden açılışta tamamlanan sonuçlar korunur.
 7. **Gizlenmiş Root'a Karşı Donanım İmzası:** Telefonun güvenli donanımı bootloader kilidini Google kök sertifikasına bağlı imzayla kanıtlar; sistem "kilitli" derken donanım "açık" diyorsa gizlenmiş müdahale olarak raporlanır.
 8. **Hesap Kilidi, Şebeke ve Bağlantı:** Google/Samsung hesabı (FRP kilidi riski), SIM/şebeke, Wi-Fi anteni (2.4/5 GHz tarama), Bluetooth ve şarj soketi otomatik kontrol edilir; şüpheli/gizleme uygulamaları taranır.
 9. **e-Devlet IMEI Otomasyonu:** IMEI alanı otomatik doldurulur; doğrulama kodunu girip sorguladığınızda sonuç okunur ve BTK durumu önerilir.

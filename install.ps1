@@ -353,20 +353,26 @@ $electronExePath = Join-Path $AppDir 'node_modules\electron\dist\electron.exe'
 
 try {
     $desktop = [Environment]::GetFolderPath('Desktop')
-    $shortcutPath = Join-Path $desktop 'SamCheck.lnk'
+    $startMenuPrograms = [Environment]::GetFolderPath('Programs')
     $ws = New-Object -ComObject WScript.Shell
-    $sc = $ws.CreateShortcut($shortcutPath)
-    if (Test-Path $electronExePath) {
-        $sc.TargetPath = $electronExePath
-        $sc.Arguments = "`"$AppDir`""
-        $sc.IconLocation = "$electronExePath,0"
-    } else {
-        $sc.TargetPath = $cmdPath
+
+    foreach ($shortcutPath in @(
+        (Join-Path $desktop 'SamCheck.lnk'),
+        (Join-Path $startMenuPrograms 'SamCheck.lnk')
+    )) {
+        $sc = $ws.CreateShortcut($shortcutPath)
+        if (Test-Path $electronExePath) {
+            $sc.TargetPath = $electronExePath
+            $sc.Arguments = "`"$AppDir`""
+            $sc.IconLocation = "$electronExePath,0"
+        } else {
+            $sc.TargetPath = $cmdPath
+        }
+        $sc.WorkingDirectory = $AppDir
+        $sc.Description = 'SamCheck - Samsung Ikinci El Cihaz Ekspertiz Uygulamasi'
+        $sc.Save()
     }
-    $sc.WorkingDirectory = $AppDir
-    $sc.Description = 'SamCheck - Samsung Ikinci El Cihaz Ekspertiz Uygulamasi'
-    $sc.Save()
-    Write-Host "      Masaustu kisayolu hazir: $shortcutPath" -ForegroundColor Green
+    Write-Host "      Masaustu ve Baslat Menusu kisayollari hazir." -ForegroundColor Green
 } catch {
     # Non-fatal
 }
