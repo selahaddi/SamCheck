@@ -174,7 +174,7 @@ $repoReady = $false
 if (Get-Command git.exe -ErrorAction SilentlyContinue) {
     if (-not (Test-Path (Join-Path $AppDir '.git'))) {
         if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
-        & git.exe clone --depth 1 --quiet $RepoUrl $AppDir
+        & git.exe clone -c core.longpaths=true --depth 1 --quiet $RepoUrl $AppDir
         if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $AppDir 'package.json'))) {
             $repoReady = $true
             $needBuild = $true
@@ -183,11 +183,11 @@ if (Get-Command git.exe -ErrorAction SilentlyContinue) {
         Push-Location $AppDir
         try {
             $oldRev = (& git.exe rev-parse HEAD 2>$null)
-            & git.exe fetch origin main --quiet 2>$null | Out-Null
+            & git.exe -c core.longpaths=true fetch origin main --quiet 2>$null | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 Write-Host '      UYARI: Guncelleme kontrol edilemedi (internet?). Mevcut surumle devam ediliyor.' -ForegroundColor Yellow
             } else {
-                & git.exe reset --hard origin/main --quiet 2>$null | Out-Null
+                & git.exe -c core.longpaths=true reset --hard origin/main --quiet 2>$null | Out-Null
                 if ($LASTEXITCODE -ne 0) {
                     Write-Host '      UYARI: Guncelleme uygulanamadi; mevcut surumle devam ediliyor.' -ForegroundColor Yellow
                 }
@@ -233,24 +233,34 @@ if (Test-Path $electronPathTxt) {
     }
 }
 
-if ((-not (Test-Path (Join-Path $AppDir 'node_modules'))) -or (-not $electronExeValid) -or (-not (Test-Path (Join-Path $AppDir 'dist-electron\electron\main.js'))) -or (-not (Test-Path (Join-Path $AppDir 'dist\index.html')))) {
+$lockFile = Join-Path $AppDir 'package-lock.json'
+$lockStamp = Join-Path $SamCheckHome 'package-lock.sha256'
+$currentLockHash = if (Test-Path $lockFile) { (Get-FileHash -Algorithm SHA256 -Path $lockFile).Hash.ToLower() } else { '' }
+$savedLockHash = if (Test-Path $lockStamp) { "$((Get-Content $lockStamp -Raw -ErrorAction SilentlyContinue))".Trim().ToLower() } else { '' }
+$needNpmInstall = (-not (Test-Path (Join-Path $AppDir 'node_modules'))) -or (-not $electronExeValid) -or ($currentLockHash -and $currentLockHash -ne $savedLockHash)
+
+if ($needNpmInstall -or (-not (Test-Path (Join-Path $AppDir 'dist-electron\electron\main.js'))) -or (-not (Test-Path (Join-Path $AppDir 'dist\index.html')))) {
     $needBuild = $true
 }
 
 if ($needBuild) {
-    Write-Host '      Bagimliliklar kontrol ediliyor ve derleniyor...'
     Push-Location $AppDir
     try {
-        # npm ci installs the exact versions in package-lock.json (reproducible); fall back to install
-        if (Test-Path (Join-Path $AppDir 'package-lock.json')) {
-            & npm.cmd ci --no-audit --no-fund
-            if ($LASTEXITCODE -ne 0) { & npm.cmd install --no-audit --no-fund }
+        if ($needNpmInstall) {
+            Write-Host '      Bagimliliklar kuruluyor ve derleniyor...'
+            # npm ci installs the exact versions in package-lock.json (reproducible); fall back to install
+            if (Test-Path $lockFile) {
+                & npm.cmd ci --no-audit --no-fund
+                if ($LASTEXITCODE -ne 0) { & npm.cmd install --no-audit --no-fund }
+            } else {
+                & npm.cmd install --no-audit --no-fund
+            }
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host '      HATA: npm.cmd install tamamlanamadi.' -ForegroundColor Red
+                return
+            }
         } else {
-            & npm.cmd install --no-audit --no-fund
-        }
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host '      HATA: npm.cmd install tamamlanamadi.' -ForegroundColor Red
-            return
+            Write-Host '      Bagimliliklar degismedi; yalnizca uygulama derleniyor...'
         }
 
         # Ensure esbuild & Electron native binaries (for Node 24/26+ / npm 11+ allowScripts)
@@ -311,6 +321,9 @@ if ($needBuild) {
         }
         if (-not (Test-Path $electronPathTxt)) {
             [System.IO.File]::WriteAllText($electronPathTxt, 'electron.exe')
+        }
+        if ($currentLockHash) {
+            [System.IO.File]::WriteAllText($lockStamp, $currentLockHash)
         }
 
         & npm.cmd run build

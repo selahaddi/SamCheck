@@ -115,12 +115,52 @@ export function parseGetpropOutput(raw: string): Record<string, string> {
   return props;
 }
 
-export function parseBatteryDumpsys(raw: string): {
+function parseSamsungHealthMetric(raw: string | null): number | null {
+  if (raw === null) return null;
+  const parsedFloat = parseFloat(raw);
+  if (Number.isNaN(parsedFloat) || parsedFloat <= 0) return null;
+  if (parsedFloat <= 105) {
+    return Math.min(100, Math.round(parsedFloat));
+  }
+  if (parsedFloat >= 500 && parsedFloat <= 10500) {
+    // Some One UI builds report BSOH in hundredths (e.g., 9650 -> 97%)
+    return Math.min(100, Math.round(parsedFloat / 100));
+  }
+  return null;
+}
+
+function parseYyyyMmDdUtcMs(raw: string | null): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/[^0-9]/g, '');
+  if (cleaned.length < 8) return null;
+  const y = parseInt(cleaned.slice(0, 4), 10);
+  const m = parseInt(cleaned.slice(4, 6), 10);
+  const d = parseInt(cleaned.slice(6, 8), 10);
+  if (y < 2012 || y > 2035 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  return Date.UTC(y, m - 1, d);
+}
+
+export interface BatteryParseOptions {
+  /** Approximate device age in days (used to guard small unscaled mSavedBatteryUsage counters). */
+  deviceAgeDays?: number | null;
+  /** Sysfs /sys/class/power_supply/battery/battery_cycle value when available for cross-checking. */
+  sysfsCycleCount?: number | null;
+  referenceDate?: Date;
+}
+
+export function parseBatteryDumpsys(
+  raw: string,
+  options: BatteryParseOptions = {}
+): {
   level: number;
   tempCelsius: number | null;
   healthPercent: number | null;
+  healthSource: 'bsoh' | 'asoc' | null;
+  bsohPercent: number | null;
+  asocPercent: number | null;
   healthCode: number | undefined;
   cycleCount: number | null;
+  cycleCountIsEstimatedRaw: boolean;
   isCharging: boolean;
   chargingSource: string;
   calibrationDateLabel: string | null;
@@ -152,33 +192,73 @@ export function parseBatteryDumpsys(raw: string): {
   const healthRaw = getVal('health');
   const healthCode = healthRaw !== null ? parseInt(healthRaw, 10) : undefined;
 
-  const asocRaw = getVal('mSavedBatteryAsoc') ?? getVal('mSavedBatteryBsoh');
+  // One UI 6.1.1+ exposes mSavedBatteryBsoh as the primary health metric; under 80%/85% battery
+  // protection, mSavedBatteryAsoc can drift 1–4 points lower, so BSOH takes priority when present.
+  const bsohPercent = parseSamsungHealthMetric(getVal('mSavedBatteryBsoh'));
+  const asocPercent = parseSamsungHealthMetric(getVal('mSavedBatteryAsoc'));
   let healthPercent: number | null = null;
-  if (asocRaw !== null) {
-    const parsedFloat = parseFloat(asocRaw);
-    if (!Number.isNaN(parsedFloat) && parsedFloat > 0) {
-      if (parsedFloat <= 105) {
-        healthPercent = Math.min(100, Math.round(parsedFloat));
-      } else if (parsedFloat >= 500 && parsedFloat <= 10500) {
-        // Some One UI builds report BSOH in hundredths (e.g., 9650 -> 97%)
-        healthPercent = Math.min(100, Math.round(parsedFloat / 100));
-      }
-    }
+  let healthSource: 'bsoh' | 'asoc' | null = null;
+  if (bsohPercent !== null) {
+    healthPercent = bsohPercent;
+    healthSource = 'bsoh';
+  } else if (asocPercent !== null) {
+    healthPercent = asocPercent;
+    healthSource = 'asoc';
   }
 
+  const llbCalRaw = getVal('LLB CAL');
+  const calibrationDateLabel = formatYyyyMmDdTurkish(llbCalRaw);
+  const refMs = (options.referenceDate ?? new Date()).getTime();
+  const llbCalMs = parseYyyyMmDdUtcMs(llbCalRaw);
+  const inferredAgeDays =
+    llbCalMs !== null && refMs >= llbCalMs ? Math.floor((refMs - llbCalMs) / 86_400_000) : null;
+  const effectiveAgeDays =
+    options.deviceAgeDays !== undefined && options.deviceAgeDays !== null
+      ? options.deviceAgeDays
+      : inferredAgeDays;
+  const sysfsCycle =
+    options.sysfsCycleCount !== undefined &&
+    options.sysfsCycleCount !== null &&
+    options.sysfsCycleCount >= 0
+      ? options.sysfsCycleCount
+      : null;
+
   let cycleCount: number | null = null;
+  let cycleCountIsEstimatedRaw = false;
   const samsungUsage = getVal('mSavedBatteryUsage');
   const androidCycle = getVal('Cycle count');
   if (samsungUsage !== null) {
     const usageVal = parseInt(samsungUsage, 10);
     if (!Number.isNaN(usageVal) && usageVal >= 0) {
-      cycleCount = Math.floor(usageVal / 100);
+      const scaled = Math.floor(usageVal / 100);
+      if (sysfsCycle !== null && sysfsCycle > 0) {
+        const matchesRawBetter =
+          usageVal < 100 ||
+          (usageVal < 1000 &&
+            Math.abs(usageVal - sysfsCycle) <= Math.max(5, sysfsCycle * 0.15) &&
+            Math.abs(scaled - sysfsCycle) > Math.max(10, sysfsCycle * 0.3));
+        if (matchesRawBetter) {
+          cycleCount = sysfsCycle;
+          cycleCountIsEstimatedRaw = true;
+        } else {
+          cycleCount = scaled;
+        }
+      } else if (usageVal > 0 && usageVal < 100 && effectiveAgeDays !== null && effectiveAgeDays >= 60) {
+        // Some S23/S24 and A-series builds report small integer counts directly (e.g. 33, 47)
+        // instead of hundredths; avoid collapsing an aged device's cycle count to 0.
+        cycleCount = usageVal;
+        cycleCountIsEstimatedRaw = true;
+      } else {
+        cycleCount = scaled;
+      }
     }
   } else if (androidCycle !== null) {
     const cVal = parseInt(androidCycle, 10);
     if (!Number.isNaN(cVal) && cVal >= 0) {
       cycleCount = cVal;
     }
+  } else if (sysfsCycle !== null) {
+    cycleCount = sysfsCycle;
   }
 
   const voltageRaw = getVal('voltage');
@@ -209,9 +289,9 @@ export function parseBatteryDumpsys(raw: string): {
   }
 
   const technology = getVal('technology');
-  const llbCalRaw = getVal('LLB CAL');
-  const calibrationDateLabel = formatYyyyMmDdTurkish(llbCalRaw);
 
+  // ONLY read USE_FAKE_BATTERY. Never treat `IcAuthenticationResults: [false]` as an aftermarket
+  // battery — stock factory-original Galaxy S23/S23+/S24 Ultra units routinely report `[false]`.
   const fakeRaw = getVal('USE_FAKE_BATTERY');
   const fakeBatteryFlag =
     fakeRaw === 'true' ? true : fakeRaw === 'false' ? false : null;
@@ -229,8 +309,12 @@ export function parseBatteryDumpsys(raw: string): {
     level,
     tempCelsius,
     healthPercent,
+    healthSource,
+    bsohPercent,
+    asocPercent,
     healthCode: Number.isNaN(healthCode as number) ? undefined : healthCode,
     cycleCount,
+    cycleCountIsEstimatedRaw,
     isCharging,
     chargingSource,
     calibrationDateLabel,
@@ -957,6 +1041,25 @@ async function pullLatestTelemetryFromDevice(serial: string): Promise<CompanionA
   return getLatestApkTelemetry(serial);
 }
 
+export const AUTO_BLOCKER_INSTALL_MESSAGE =
+  'Telefonda "Otomatik Engelleyici" (Auto Blocker) veya USB kurulum kısıtlaması açık olduğu için SamCheck test uygulaması kurulamadı. Telefonda Ayarlar > Güvenlik ve gizlilik > Otomatik Engelleyici menüsünden geçici olarak kapatıp tekrar deneyin.';
+
+/**
+ * Translates raw `adb install` failure strings into plain Turkish guidance,
+ * specifically catching One UI 6+ Auto Blocker and USB installation blocks.
+ */
+export function formatCompanionInstallError(rawError: string): string {
+  const text = (rawError || '').trim();
+  if (
+    /INSTALL_FAILED_VERIFICATION_FAILURE|INSTALL_FAILED_USER_RESTRICTED|INSTALL_CANCELED_BY_USER|INSTALL_FAILED_BLOCKED_CROSS_DOWN|INSTALL_FAILED_ABORTED|Auto\s*Blocker|blocked by.*policy|USB\s*install.*blocked|SecurityException/i.test(
+      text
+    )
+  ) {
+    return AUTO_BLOCKER_INSTALL_MESSAGE;
+  }
+  return text ? `Test uygulaması telefona kurulamadı: ${text}` : 'Test uygulaması telefona kurulamadı.';
+}
+
 async function installCompanionApkRobust(serial: string, apkPath: string): Promise<void> {
   try {
     await runAdb(['-s', serial, 'install', '-r', '-g', apkPath], 25000);
@@ -970,9 +1073,15 @@ async function installCompanionApkRobust(serial: string, apkPath: string): Promi
       combined.includes('signatures do not match')
     ) {
       await runAdbSafe(['-s', serial, 'uninstall', COMPANION_PACKAGE], '', 10000);
-      await runAdb(['-s', serial, 'install', '-g', apkPath], 25000);
+      try {
+        await runAdb(['-s', serial, 'install', '-g', apkPath], 25000);
+      } catch (retryErr: unknown) {
+        const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        const retryStderr = String((retryErr as { stderr?: unknown })?.stderr || '');
+        throw new Error(formatCompanionInstallError(`${retryMsg} ${retryStderr}`));
+      }
     } else {
-      throw err;
+      throw new Error(formatCompanionInstallError(combined));
     }
   }
 }
@@ -1366,16 +1475,27 @@ async function pollConnectedSamsungDeviceInternal(
       props['ro.build.display.id'] || props['ro.build.version.incremental'] || 'Bilinmiyor';
     const securityPatchDate = props['ro.build.version.security_patch'] || 'Bilinmiyor';
 
-    const batParsed = parseBatteryDumpsys(rawBattery);
+    const fallback = parseSysfsBatteryFallback(sysfsOut);
+    const deviceAgeDays =
+      mfg.year && mfg.month
+        ? Math.max(0, Math.floor((nowMs - Date.UTC(mfg.year, mfg.month - 1, 15)) / 86_400_000))
+        : null;
+    const batParsed = parseBatteryDumpsys(rawBattery, {
+      deviceAgeDays,
+      sysfsCycleCount: fallback.cycleCount,
+    });
 
     let healthPercent = batParsed.healthPercent;
+    let healthSource = batParsed.healthSource;
+    let asocPercent = batParsed.asocPercent;
     let cycleCount = batParsed.cycleCount;
     let currentMa = batParsed.currentMa;
     let designCapacityMah: number | null = null;
 
-    const fallback = parseSysfsBatteryFallback(sysfsOut);
     if (healthPercent === null && fallback.healthPercent !== null) {
       healthPercent = fallback.healthPercent;
+      healthSource = 'asoc';
+      asocPercent = asocPercent ?? fallback.healthPercent;
     }
     if (cycleCount === null && fallback.cycleCount !== null) {
       cycleCount = fallback.cycleCount;
@@ -1454,8 +1574,12 @@ async function pollConnectedSamsungDeviceInternal(
       battery: {
         healthPercent,
         healthStatusLabel: classifyBatteryHealthLabel(healthPercent, batParsed.healthCode),
+        healthSource,
+        bsohPercent: batParsed.bsohPercent,
+        asocPercent,
         androidHealthCode: batParsed.healthCode ?? null,
         cycleCount,
+        cycleCountIsEstimatedRaw: batParsed.cycleCountIsEstimatedRaw,
         currentLevelPercent: batParsed.level,
         temperatureCelsius: batParsed.tempCelsius,
         isCharging: batParsed.isCharging,
@@ -1712,12 +1836,16 @@ export async function runForcedHardwareTest(
 
     return { ok: false, message: 'Bilinmeyen test komutu.' };
   } catch (err: unknown) {
+    const rawMsg = err instanceof Error ? err.message : '';
+    const isAlreadyFriendly =
+      rawMsg === AUTO_BLOCKER_INSTALL_MESSAGE || rawMsg.startsWith('Test uygulaması telefona kurulamadı');
     return {
       ok: false,
-      message:
-        err instanceof Error
-          ? `APK test komutu çalıştırılamadı: ${err.message}`
-          : 'İşlem başlatılamadı.',
+      message: isAlreadyFriendly
+        ? rawMsg
+        : rawMsg
+        ? `APK test komutu çalıştırılamadı: ${rawMsg}`
+        : 'İşlem başlatılamadı.',
     };
   }
 }

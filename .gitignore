@@ -20,3 +20,6 @@ Thumbs.db
 *.keystore
 *.jks
 *.tsbuildinfo
+
+# Backlog.md runtime locks
+backlog/.locks/

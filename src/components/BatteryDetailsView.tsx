@@ -35,6 +35,18 @@ export const BatteryDetailsView: React.FC<BatteryDetailsViewProps> = ({
   const isTempHot = b.temperatureCelsius !== null && b.temperatureCelsius >= 41;
   const isTempColdBad = b.temperatureCelsius !== null && b.temperatureCelsius <= 5;
   const isFakeOrDead = b.fakeBatteryFlag === true || b.androidHealthCode === 4;
+  const healthGaugeLabel =
+    b.healthSource === 'bsoh'
+      ? 'Pil Sağlığı (BSOH)'
+      : b.healthSource === 'asoc'
+      ? 'Pil Sağlığı (ASOC)'
+      : 'Pil Sağlığı';
+  const hasProtectionCalibrationDiff =
+    b.bsohPercent !== null &&
+    b.bsohPercent !== undefined &&
+    b.asocPercent !== null &&
+    b.asocPercent !== undefined &&
+    Math.abs(b.bsohPercent - b.asocPercent) >= 3;
 
   const cycleTier =
     b.cycleCount === null
@@ -78,7 +90,7 @@ export const BatteryDetailsView: React.FC<BatteryDetailsViewProps> = ({
         {/* Big Top Battery Overview Strip */}
         <div className="battery-pro-hero">
           <div className="battery-pro-gauge">
-            <span className="gauge-label">Pil Sağlığı (ASOC)</span>
+            <span className="gauge-label">{healthGaugeLabel}</span>
             <strong
               className={`gauge-big ${
                 isFakeOrDead
@@ -114,7 +126,11 @@ export const BatteryDetailsView: React.FC<BatteryDetailsViewProps> = ({
             <div className="metric-highlight-box">
               <div className="metric-highlight-top">
                 <span>
-                  Şarj Döngü Ömrü ({b.cycleCount !== null ? `${b.cycleCount} / 1000 Döngü` : 'Gizli'})
+                  Şarj Döngü Ömrü (
+                  {b.cycleCount !== null
+                    ? `${b.cycleCount} / 1000 Döngü${b.cycleCountIsEstimatedRaw ? ' • Tahmini (ham sayaç)' : ''}`
+                    : 'Gizli'}
+                  )
                 </span>
                 <span className={`status-pill ${cycleTier.cls}`}>{cycleTier.label}</span>
               </div>
@@ -135,6 +151,16 @@ export const BatteryDetailsView: React.FC<BatteryDetailsViewProps> = ({
             </div>
           </div>
         </div>
+
+        {hasProtectionCalibrationDiff && (
+          <div className="battery-calibration-note" role="note">
+            <strong>Pil Koruma Modu Notu:</strong> Bu cihazda birincil pil sağlığı{' '}
+            <strong>%{b.bsohPercent}</strong> (BSOH), gösterge kalibrasyonu ise{' '}
+            <strong>%{b.asocPercent}</strong> (ASOC) görünüyor. Uzun süre %80/%85 şarj sınırı
+            (Pil Koruması) açık kullanıldığında iki değer arasında birkaç puan fark oluşması
+            normaldir.
+          </div>
+        )}
 
         {/* 8 Deep Live Battery Metric Tiles */}
         <div className="battery-pro-grid">

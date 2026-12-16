@@ -118,8 +118,14 @@ export interface PackageScanResult {
 export interface DeviceBattery {
   healthPercent: number | null;
   healthStatusLabel: string;
+  /** Which Samsung metric supplied healthPercent (One UI 6.1.1+ prefers BSOH over ASOC). */
+  healthSource?: 'bsoh' | 'asoc' | null;
+  bsohPercent?: number | null;
+  asocPercent?: number | null;
   androidHealthCode?: number | null;
   cycleCount: number | null;
+  /** True when mSavedBatteryUsage was reported as an unscaled small integer instead of hundredths. */
+  cycleCountIsEstimatedRaw?: boolean;
   currentLevelPercent: number;
   temperatureCelsius: number | null;
   isCharging: boolean;

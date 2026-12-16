@@ -128,7 +128,9 @@ export const ConnectionGuide: React.FC<ConnectionGuideProps> = ({
               <strong>USB hata ayıklama</strong> anahtarını açık konuma getirin.
             </p>
             <span className="step-tip">
-              &ldquo;Otomatik Engelleyici&rdquo; açıksa işlem süresince kapatmanız gerekebilir.
+              One UI 6 ve üzeri telefonlarda{' '}
+              <strong>Ayarlar &gt; Güvenlik ve gizlilik &gt; Otomatik Engelleyici</strong> açıksa
+              ekspertiz süresince kapatın (aksi hâlde USB üzerinden test uygulaması kurulamaz).
             </span>
           </article>
 

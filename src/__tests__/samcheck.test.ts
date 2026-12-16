@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { BatteryDetailsView } from '../components/BatteryDetailsView';
+import { ConnectionGuide } from '../components/ConnectionGuide';
 import {
   classifyOrigin,
   decodeManufactureDate,
@@ -17,7 +21,9 @@ import { createDemoReport } from '../shared/demoDevices';
 import { resolveApkVerdictForItem } from '../shared/apkVerdicts';
 import { DEFAULT_PHYSICAL_CHECKS } from '../shared/physicalChecklistData';
 import {
+  AUTO_BLOCKER_INSTALL_MESSAGE,
   classifySuspiciousPackage,
+  formatCompanionInstallError,
   parseDeviceOwnerDetected,
   parseAdbDevicesList,
   parseBatteryDumpsys,
@@ -756,5 +762,136 @@ describe('keeping telemetry when SamCheck restarts mid-inspection', () => {
     expect(isRecentTelemetryOfDevice(file('XYZ', 60 * 1000), 'ABC', now)).toBe(false);
     expect(isRecentTelemetryOfDevice('', 'ABC', now)).toBe(false);
     expect(isRecentTelemetryOfDevice('{bozuk', 'ABC', now)).toBe(false);
+  });
+});
+
+describe('Faz 0 (v3.3.2): battery accuracy fixes & Auto Blocker diagnostics', () => {
+  it('prioritizes mSavedBatteryBsoh over mSavedBatteryAsoc on One UI 6.1.1+ and preserves both for drift note', () => {
+    const oneUi7 = parseBatteryDumpsys(`
+Current Battery Service state:
+  level: 80
+  health: 2
+  temperature: 295
+  mSavedBatteryAsoc: 94
+  mSavedBatteryBsoh: 98.46
+  mSavedBatteryUsage: 18520
+`);
+    expect(oneUi7.healthPercent).toBe(98);
+    expect(oneUi7.healthSource).toBe('bsoh');
+    expect(oneUi7.bsohPercent).toBe(98);
+    expect(oneUi7.asocPercent).toBe(94);
+    expect(Math.abs((oneUi7.bsohPercent ?? 0) - (oneUi7.asocPercent ?? 0))).toBeGreaterThanOrEqual(3);
+
+    const legacyOneUi = parseBatteryDumpsys(`
+Current Battery Service state:
+  level: 65
+  mSavedBatteryAsoc: 91
+  mSavedBatteryUsage: 32010
+`);
+    expect(legacyOneUi.healthPercent).toBe(91);
+    expect(legacyOneUi.healthSource).toBe('asoc');
+    expect(legacyOneUi.bsohPercent).toBeNull();
+    expect(legacyOneUi.asocPercent).toBe(91);
+  });
+
+  it('prevents small unscaled mSavedBatteryUsage counters from collapsing to 0 on aged devices', () => {
+    const refDate = new Date('2026-12-16T00:00:00Z');
+    // Aged phone reporting direct small integer (47) with no sysfs
+    const agedRaw = parseBatteryDumpsys(
+      'level: 70\n  LLB CAL: 20250601\n  mSavedBatteryUsage: 47\n',
+      { referenceDate: refDate }
+    );
+    expect(agedRaw.cycleCount).toBe(47);
+    expect(agedRaw.cycleCountIsEstimatedRaw).toBe(true);
+
+    // Direct integer 125 cross-checked against sysfs battery_cycle=125 (must not divide to 1)
+    const crossChecked = parseBatteryDumpsys('level: 70\n  mSavedBatteryUsage: 125\n', {
+      deviceAgeDays: 200,
+      sysfsCycleCount: 125,
+      referenceDate: refDate,
+    });
+    expect(crossChecked.cycleCount).toBe(125);
+    expect(crossChecked.cycleCountIsEstimatedRaw).toBe(true);
+
+    // Brand-new phone (5 days old) with 47 hundredths = 0 cycles
+    const brandNew = parseBatteryDumpsys('level: 95\n  mSavedBatteryUsage: 47\n', {
+      deviceAgeDays: 5,
+      referenceDate: refDate,
+    });
+    expect(brandNew.cycleCount).toBe(0);
+    expect(brandNew.cycleCountIsEstimatedRaw).toBe(false);
+  });
+
+  it('never treats stock Samsung IcAuthenticationResults: [false] as an aftermarket battery', () => {
+    const stockS24U = parseBatteryDumpsys(`
+Current Battery Service state:
+  level: 85
+  health: 2
+  temperature: 300
+  IcAuthenticationResults: [false]
+  mSavedBatteryBsoh: 99
+  mSavedBatteryAsoc: 99
+  mSavedBatteryUsage: 11200
+`);
+    expect(stockS24U.fakeBatteryFlag).toBeNull();
+
+    const stockWithUseFakeFalse = parseBatteryDumpsys(`
+  USE_FAKE_BATTERY: false
+  IcAuthenticationResults: [false]
+`);
+    expect(stockWithUseFakeFalse.fakeBatteryFlag).toBe(false);
+  });
+
+  it('translates One UI 6+ Auto Blocker and USB install restriction errors to plain Turkish guidance', () => {
+    const blocked1 = formatCompanionInstallError(
+      'adb: failed to install samcheck.apk: Failure [INSTALL_FAILED_VERIFICATION_FAILURE]'
+    );
+    expect(blocked1).toBe(AUTO_BLOCKER_INSTALL_MESSAGE);
+    expect(blocked1).toContain('Ayarlar > Güvenlik ve gizlilik > Otomatik Engelleyici');
+
+    const blocked2 = formatCompanionInstallError(
+      'Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]'
+    );
+    expect(blocked2).toBe(AUTO_BLOCKER_INSTALL_MESSAGE);
+
+    const otherErr = formatCompanionInstallError('Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]');
+    expect(otherErr).not.toBe(AUTO_BLOCKER_INSTALL_MESSAGE);
+    expect(otherErr).toContain('INSTALL_FAILED_INSUFFICIENT_STORAGE');
+  });
+
+  it('renders BSOH calibration drift note and raw cycle estimate in BatteryDetailsView and Auto Blocker path in ConnectionGuide', () => {
+    const baseReport = createDemoReport('clean-tr-s24u');
+    const htmlBattery = renderToStaticMarkup(
+      React.createElement(BatteryDetailsView, {
+        report: {
+          ...baseReport,
+          battery: {
+            ...baseReport.battery,
+            healthPercent: 98,
+            healthSource: 'bsoh',
+            bsohPercent: 98,
+            asocPercent: 94,
+            cycleCount: 47,
+            cycleCountIsEstimatedRaw: true,
+          },
+        },
+        isRefreshing: false,
+        onRefresh: () => {},
+      })
+    );
+    expect(htmlBattery).toContain('Pil Sağlığı (BSOH)');
+    expect(htmlBattery).toContain('%80/%85');
+    expect(htmlBattery).toContain('Tahmini (ham sayaç)');
+
+    const htmlGuide = renderToStaticMarkup(
+      React.createElement(ConnectionGuide, {
+        status: 'disconnected',
+        isPolling: false,
+        onManualPoll: () => {},
+        demoScenarios: [],
+        onSelectDemo: () => {},
+      })
+    );
+    expect(htmlGuide).toContain('Ayarlar &gt; Güvenlik ve gizlilik &gt; Otomatik Engelleyici');
   });
 });
