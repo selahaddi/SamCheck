@@ -749,17 +749,46 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
 
             <div className="data-row">
-              <span className="data-label">Sistem Yazılımı</span>
+              <span className="data-label">Sistem Yazılımı &amp; FOTA</span>
               <span
                 className={`indicator-badge ${
-                  !report.security.isOfficialRom ? 'ind-red' : 'ind-green'
+                  !report.security.isOfficialRom ||
+                  report.software.fotaStatus === 'higher_binary_downgrade_locked' ||
+                  report.software.fotaStatus === 'unofficial_or_csc_mismatch'
+                    ? 'ind-red'
+                    : 'ind-green'
                 }`}
               >
-                {report.security.isOfficialRom
-                  ? 'Resmi Samsung Yazılımı'
-                  : 'Resmi Olmayan / Test Yazılımı'}
+                {!report.security.isOfficialRom
+                  ? 'Resmi Olmayan / Test Yazılımı'
+                  : report.software.fotaStatus === 'up_to_date'
+                  ? 'En Güncel Resmi Yazılım'
+                  : report.software.fotaStatus === 'official_outdated'
+                  ? 'Resmi (Yeni Güncelleme Var)'
+                  : report.software.fotaStatus === 'higher_binary_downgrade_locked'
+                  ? `Yüksek Binary Bit (${report.software.binaryBit || '?'})`
+                  : report.software.fotaStatus === 'unofficial_or_csc_mismatch'
+                  ? 'CSC / Resmi OTA Uyumsuz'
+                  : 'Resmi Samsung Yazılımı'}
               </span>
             </div>
+
+            {report.software.updateSupportLabel && (
+              <div className="data-row">
+                <span className="data-label">Güvenlik Güncellemesi Ömrü (2026)</span>
+                <span
+                  className={`indicator-badge ${
+                    report.software.updateCadence === 'eol'
+                      ? 'ind-amber'
+                      : report.software.updateCadence === 'monthly'
+                      ? 'ind-green'
+                      : 'ind-blue'
+                  }`}
+                >
+                  {report.software.updateSupportLabel}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="card-footer-note">

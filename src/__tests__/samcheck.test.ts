@@ -3,11 +3,15 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BatteryDetailsView } from '../components/BatteryDetailsView';
 import { ConnectionGuide } from '../components/ConnectionGuide';
+import { ReportSheet } from '../components/ReportSheet';
+import { VerificationReportView } from '../components/VerificationReportView';
 import {
   classifyOrigin,
   decodeManufactureDate,
   formatOneUiVersion,
   inferMarketingStorageGb,
+  lookupModelSpec,
+  parseFlexibleSamsungDate,
   resolveMarketingName,
   validateImeiLuhn,
 } from '../shared/samsungDatabase';
@@ -31,9 +35,19 @@ import {
   parseDisplayHardwareForensics,
   parseGetpropOutput,
   parseImeiFromParcelOutput,
+  parseStabilityDiagnostics,
   parseSysfsBatteryFallback,
   selectTargetAdbDevice,
 } from '../../electron/adbService';
+import {
+  parseUdcSpeed,
+  parseUsbMoistureStatus,
+} from '../../electron/usbSpeedService';
+import {
+  evaluateFotaCompliance,
+  extractBootloaderBinaryBit,
+  parseFotaVersionXml,
+} from '../../electron/fotaService';
 import {
   TELEMETRY_SESSION_TOKEN,
   validateTelemetryRequest,
@@ -893,5 +907,250 @@ Current Battery Service state:
       })
     );
     expect(htmlGuide).toContain('Ayarlar &gt; Güvenlik ve gizlilik &gt; Otomatik Engelleyici');
+  });
+});
+
+describe('Faz 1 (v3.4.0): deep battery, RF cal cross-check, stability, USB speed/moisture & FOTA/EOL', () => {
+  it('TASK-003: parses FirstUseDate, LLB MAN/CAL/CURRENT/DIFF, mSavedBatteryMaxTemp, batt_type & generational ratedCycles', () => {
+    const parsed = parseBatteryDumpsys(`
+Current Battery Service state:
+  level: 82
+  health: 2
+  temperature: 310
+  mSavedBatteryBsoh: 97.4
+  mSavedBatteryAsoc: 96
+  mSavedBatteryUsage: 18500
+  battery FirstUseDate: 20250214
+  LLB MAN: 20250110
+  LLB CAL: 20250214
+  LLB CURRENT: YEAR2026M12D16
+  LLB DIFF: 95
+  mSavedBatteryMaxTemp: 624
+`);
+    expect(parsed.firstUseDateRaw).toBe('20250214');
+    expect(parsed.firstUseDateLabel).toBe('14 Şubat 2025');
+    expect(parsed.manufactureDateRaw).toBe('20250110');
+    expect(parsed.manufactureDateLabel).toBe('10 Ocak 2025');
+    expect(parsed.calibrationDateRaw).toBe('20250214');
+    expect(parsed.llbCurrentRaw).toBe('YEAR2026M12D16');
+    expect(parsed.llbDiffWeeks).toBe(95);
+    expect(parsed.maxTempHistoryCelsius).toBe(62.4);
+
+    const sysfs = parseSysfsBatteryFallback('ASOC=96\nCYCLE=185\nBTYPE=SDI_SDI_4900\n');
+    expect(sysfs.batteryTypeCode).toBe('SDI_SDI_4900');
+
+    // Generational cycle life: S25 Ultra (2000) vs S23 Ultra (500)
+    expect(lookupModelSpec('SM-S938B/DS')?.ratedCycles).toBe(2000);
+    expect(lookupModelSpec('SM-S918B/DS')?.ratedCycles).toBe(500);
+
+    const base = createDemoReport('clean-tr-s24u');
+    const hotHistory = evaluateDeviceRisks({
+      ...base,
+      battery: { ...base.battery, maxTempHistoryCelsius: 62.4 },
+    });
+    expect(hotHistory.findings.some((f) => f.id === 'battery-max-temp-history')).toBe(true);
+
+    // 600 cycles on S25 Ultra (rated 2000) is NOT high-cycle warning, whereas on S23 Ultra (500) it IS
+    const s25Ok = evaluateDeviceRisks({
+      ...base,
+      identity: { ...base.identity, modelCode: 'SM-S938B/DS', manufactureYear: 2025, manufactureMonth: 3 },
+      battery: { ...base.battery, healthPercent: 95, cycleCount: 600, ratedCycles: 2000, maxTempHistoryCelsius: 40 },
+      referenceDate: new Date('2026-12-16T00:00:00Z'),
+    });
+    expect(s25Ok.findings.some((f) => f.id === 'battery-high-cycles')).toBe(false);
+
+    // Factory-new tolerance: <=15 cycles & 99% health on young device is healthy, never flagged replaced
+    const brandNew = evaluateDeviceRisks({
+      ...base,
+      identity: { ...base.identity, modelCode: 'SM-S938B/DS', manufactureYear: 2026, manufactureMonth: 11 },
+      battery: { ...base.battery, healthPercent: 99, cycleCount: 12, ratedCycles: 2000, maxTempHistoryCelsius: 36 },
+      referenceDate: new Date('2026-12-16T00:00:00Z'),
+    });
+    expect(brandNew.findings.some((f) => f.id === 'battery-healthy')).toBe(true);
+    expect(brandNew.findings.some((f) => f.id === 'battery-replaced-low-cycle')).toBe(false);
+  });
+
+  it('TASK-004: parses ril.rfcal_date formats and detects board/case mismatch, newer battery LLB MAN, and counter reset', () => {
+    const d1 = parseFlexibleSamsungDate('20240614');
+    const d2 = parseFlexibleSamsungDate('2024.06.14');
+    expect(d1?.raw8).toBe('20240614');
+    expect(d2?.raw8).toBe('20240614');
+    expect(d2?.label).toBe('14 Haziran 2024');
+
+    const base = createDemoReport('clean-tr-s24u');
+    const ref = new Date('2026-12-16T00:00:00Z');
+
+    // Motherboard calibrated 2025-11-10 vs serial June 2024 (>90 days)
+    const boardSwap = evaluateDeviceRisks({
+      ...base,
+      identity: { ...base.identity, rfCalDateRaw: '20251110', rfCalDateLabel: '10 Kasım 2025' },
+      referenceDate: ref,
+    });
+    expect(boardSwap.findings.some((f) => f.id === 'motherboard-case-date-mismatch')).toBe(true);
+
+    // Battery manufactured AFTER phone (>45 days) -> replaced; BEFORE phone -> normal stock
+    const newerBat = evaluateDeviceRisks({
+      ...base,
+      battery: { ...base.battery, manufactureDateRaw: '20250901', manufactureDateLabel: '1 Eylül 2025' },
+      referenceDate: ref,
+    });
+    expect(newerBat.findings.some((f) => f.id === 'battery-manufactured-after-device')).toBe(true);
+
+    const stockBat = evaluateDeviceRisks({
+      ...base,
+      battery: { ...base.battery, manufactureDateRaw: '20240415', manufactureDateLabel: '15 Nisan 2024' },
+      referenceDate: ref,
+    });
+    expect(stockBat.findings.some((f) => f.id === 'battery-manufactured-after-device')).toBe(false);
+
+    // Self Repair Assistant counter reset suspicion (>=18m old, recent FirstUseDate <90d, <30 cycles)
+    const resetSuspect = evaluateDeviceRisks({
+      ...base,
+      identity: { ...base.identity, manufactureYear: 2023, manufactureMonth: 4, manufactureDateLabel: 'Nisan 2023', rfCalDateRaw: '20230412' },
+      battery: { ...base.battery, cycleCount: 8, firstUseDateRaw: '20261120', firstUseDateLabel: '20 Kasım 2026' },
+      referenceDate: ref,
+    });
+    expect(resetSuspect.findings.some((f) => f.id === 'battery-counter-reset-suspected')).toBe(true);
+  });
+
+  it('TASK-005: parses dropbox crashes, sys.boot.reason panic, boot_count and flags instability', () => {
+    const ref = new Date('2026-12-16T12:00:00Z');
+    const unstable = parseStabilityDiagnostics({
+      rawBootReason: 'kernel_panic',
+      rawBootCount: '42',
+      rawDropbox: [
+        '2026-12-15 10:12:00 SYSTEM_LAST_KMSG (text, 12410 bytes)',
+        '2026-12-14 21:03:11 SYSTEM_LAST_KMSG (text, 9800 bytes)',
+        '2026-12-12 08:00:00 SYSTEM_RESTART (text, 200 bytes)',
+      ].join('\n'),
+      referenceDate: ref,
+    });
+    expect(unstable.kernelPanicInBootReason).toBe(true);
+    expect(unstable.bootCount).toBe(42);
+    expect(unstable.dropboxLastKmsgCount).toBe(2);
+    expect(unstable.dropboxRecent7dCrashCount).toBe(3);
+
+    const base = createDemoReport('clean-tr-s24u');
+    const evalUnstable = evaluateDeviceRisks({ ...base, stability: unstable });
+    expect(evalUnstable.findings.some((f) => f.id === 'system-instability-crashes')).toBe(true);
+    expect(evalUnstable.verdict).toBe('risky');
+  });
+
+  it('TASK-006: detects USB 3.x vs 2.0 speed, active moisture contaminant without false-failing USB 2.0 cables', () => {
+    expect(lookupModelSpec('SM-S928B/DS')?.supportsUsb3).toBe(true);
+    expect(lookupModelSpec('SM-A556E')?.supportsUsb3).toBe(false);
+    expect(parseUdcSpeed('super-speed-plus\n').speed).toBe('usb3');
+    expect(parseUdcSpeed('high-speed\n').speed).toBe('usb2');
+
+    const wet = parseUsbMoistureStatus(
+      'port0: contaminantDetectionStatus=CONTAMINANT_STATUS_DETECTED',
+      'PowerUI: SUPPORT_WATER_PROTECTION_POPUP isWaterDetected=true'
+    );
+    expect(wet.contaminantDetected).toBe(true);
+    expect(wet.recentWaterLogCount).toBeGreaterThan(0);
+
+    const base = createDemoReport('clean-tr-s24u');
+    const usb2Check = evaluateDeviceRisks({
+      ...base,
+      connectivity: {
+        simSlotCount: 2,
+        simState: 'ABSENT',
+        simInserted: false,
+        simLocked: false,
+        voiceServiceState: null,
+        dataServiceState: null,
+        signalLevel: null,
+        networkType: null,
+        bluetoothEnabled: true,
+        bluetoothState: 'ON',
+        wifiNetworksFound: 4,
+        wifiSaw5Ghz: true,
+        wifiStrongestRssi: -52,
+        chargingPortOk: true,
+        chargingCurrentMa: 450,
+        supportsUsb3Expected: true,
+        usbConnectionSpeed: 'usb2',
+        usbSpeedRaw: 'high-speed',
+        usbMoistureDetected: false,
+        usbMoistureLogCount: 0,
+      },
+    });
+    const speedNote = usb2Check.findings.find((f) => f.id === 'usb-speed-downgrade-check');
+    expect(speedNote?.severity).toBe('info');
+    expect(usb2Check.verdict).toBe('clean');
+  });
+
+  it('TASK-007: parses Samsung FOTA version.xml, bootloader binary bit, 2026 EOL database & renders PDF/UI cleanly', () => {
+    expect(extractBootloaderBinaryBit('S928BXXS6DZG1')).toEqual({ char: '6', value: 6 });
+    expect(extractBootloaderBinaryBit('S931BXXUDDZJB')).toEqual({ char: 'D', value: 13 });
+
+    const xml = parseFotaVersionXml(`
+      <versioninfo>
+        <firmware><version>
+          <latest o="15">S928BXXS6DZG1/S928BOJM6DZG1/S928BXXS6DZG1</latest>
+          <upgrade>
+            <value>S928BXXU5CYE2/S928BOJM5CYE2/S928BXXU5CYE2</value>
+          </upgrade>
+        </version></firmware>
+      </versioninfo>
+    `);
+    expect(xml.latestPda).toBe('S928BXXS6DZG1');
+    expect(xml.upgradePdas).toContain('S928BXXU5CYE2');
+
+    expect(
+      evaluateFotaCompliance({ devicePda: 'S928BXXS6DZG1', csc: 'TUR', xml }).fotaStatus
+    ).toBe('up_to_date');
+    expect(
+      evaluateFotaCompliance({ devicePda: 'S928BXXU5CYE2', csc: 'TUR', xml }).fotaStatus
+    ).toBe('official_outdated');
+    expect(
+      evaluateFotaCompliance({ devicePda: 'S928BXXU7EZA1', csc: 'TUR', xml }).fotaStatus
+    ).toBe('higher_binary_downgrade_locked');
+    expect(
+      evaluateFotaCompliance({ devicePda: 'S928BXXS6CSTM', csc: 'TUR', xml }).fotaStatus
+    ).toBe('unofficial_or_csc_mismatch');
+    expect(
+      evaluateFotaCompliance({
+        devicePda: 'S928BXXS6DZG1',
+        csc: 'XXX',
+        xml: parseFotaVersionXml('<Error><Code>AccessDenied</Code></Error>'),
+      }).fotaStatus
+    ).toBe('unofficial_or_csc_mismatch');
+    expect(
+      evaluateFotaCompliance({ devicePda: 'S928BXXS6DZG1', csc: 'TUR', xml: null }).fotaStatus
+    ).toBe('offline_or_unavailable');
+
+    // 2026 security update scope
+    expect(lookupModelSpec('SM-G991B')?.updateSupport?.cadence).toBe('eol');
+    expect(lookupModelSpec('SM-S928B/DS')?.updateSupport?.cadence).toBe('monthly');
+    expect(lookupModelSpec('SM-S901B')?.updateSupport?.cadence).toBe('quarterly');
+
+    // Render verification for PDF ReportSheet & VerificationReportView
+    const demo = createDemoReport('clean-tr-s24u');
+    const pdfHtml = renderToStaticMarkup(
+      React.createElement(ReportSheet, {
+        report: demo,
+        physicalChecks: ALL_PASSED_CHECKS,
+        expertNote: '',
+      })
+    );
+    expect(pdfHtml).toContain('Anakart RF Kalibrasyon');
+    expect(pdfHtml).toContain('Aylık Güvenlik Güncellemesi');
+    expect(pdfHtml).toContain('Son sıfırlamadan beri çökme kaydı yok');
+
+    const verifyHtml = renderToStaticMarkup(
+      React.createElement(VerificationReportView, {
+        report: demo,
+        physicalChecks: ALL_PASSED_CHECKS,
+        imei1: '',
+        btkStatus: 'unchecked',
+        onOpenEdevlet: () => {},
+        onOpenReportModal: () => {},
+        onGoToTests: () => {},
+      })
+    );
+    expect(verifyHtml).toContain('Anakart RF Kalibrasyon Tarihi');
+    expect(verifyHtml).toContain('Resmi Yazılım (FOTA)');
+    expect(verifyHtml).toContain('Sistem Kararlılığı');
   });
 });

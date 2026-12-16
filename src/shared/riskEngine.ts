@@ -9,12 +9,14 @@ import {
   DeviceInspectionReport,
   DeviceSecurity,
   DeviceSoftware,
+  DeviceStability,
   DeviceStorage,
   InstalledAppInfo,
   OverallVerdict,
   PhysicalCheckItem,
   SmartRiskFinding,
 } from './types';
+import { lookupModelSpec, parseFlexibleSamsungDate } from './samsungDatabase';
 
 export const EDEVLET_IMEI_URL = 'https://www.turkiye.gov.tr/imei-sorgulama';
 
@@ -70,6 +72,7 @@ export function evaluateDeviceRisks(params: {
   suspiciousApps?: InstalledAppInfo[];
   connectivity?: DeviceConnectivity;
   accounts?: DeviceAccounts | null;
+  stability?: DeviceStability | null;
 }): {
   findings: SmartRiskFinding[];
   verdict: OverallVerdict;
@@ -91,6 +94,7 @@ export function evaluateDeviceRisks(params: {
     suspiciousApps,
     connectivity,
     accounts,
+    stability = null,
   } = params;
   const findings: SmartRiskFinding[] = [];
   let score = 100;
@@ -789,8 +793,12 @@ export function evaluateDeviceRisks(params: {
     });
   }
 
-  // 6. Device age vs Battery Cycle anomaly ("Batarya değişmiş olabilir")
+  // 6. Device age, Motherboard RF Calibration & Battery Date Cross-Checks (TASK-003 / TASK-004)
   let ageMonths: number | null = null;
+  const deviceMfgMs =
+    identity.manufactureYear !== null
+      ? Date.UTC(identity.manufactureYear, (identity.manufactureMonth ?? 6) - 1, 15)
+      : null;
   if (identity.manufactureYear !== null) {
     const mMonth = identity.manufactureMonth ?? 6;
     ageMonths =
@@ -798,8 +806,78 @@ export function evaluateDeviceRisks(params: {
       (referenceDate.getMonth() + 1 - mMonth);
   }
 
+  // 6a. Motherboard RF calibration date vs Case/Serial manufacture date (> 90 days mismatch)
+  if (deviceMfgMs !== null && identity.rfCalDateRaw) {
+    const rfParsed = parseFlexibleSamsungDate(identity.rfCalDateRaw);
+    if (rfParsed) {
+      const diffDays = Math.round(Math.abs(rfParsed.utcMs - deviceMfgMs) / 86_400_000);
+      if (diffDays > 90) {
+        score -= 12;
+        findings.push({
+          id: 'motherboard-case-date-mismatch',
+          severity: 'warning',
+          title: 'Anakart ve Kasa Üretim Tarihleri Uyuşmuyor (Anakart veya Kasa Değişimi Şüphesi)',
+          description: `Seri numarası üretim tarihi (${identity.manufactureDateLabel}) ile anakart fabrika kalibrasyon tarihi (${rfParsed.label}) arasında yaklaşık ${diffDays} gün fark var. Cihazın anakartı veya dış kasası başka bir cihazdan aktarılmış/değiştirilmiş olabilir.`,
+        });
+      }
+    }
+  }
+
+  // 6b. Historical battery peak thermal stress (mSavedBatteryMaxTemp >= 60.0°C)
+  if (
+    battery.maxTempHistoryCelsius !== null &&
+    battery.maxTempHistoryCelsius !== undefined &&
+    battery.maxTempHistoryCelsius >= 60
+  ) {
+    batteryHasProblem = true;
+    score -= 8;
+    findings.push({
+      id: 'battery-max-temp-history',
+      severity: 'warning',
+      title: `Pil Geçmişte Aşırı Sıcaklığa Maruz Kalmış (${battery.maxTempHistoryCelsius.toFixed(1)} °C)`,
+      description: `Samsung güç kaydına göre bu cihazın bataryası geçmişte ${battery.maxTempHistoryCelsius.toFixed(1)} °C tepe sıcaklığı görmüş (60 °C üzeri aşırı ısınma sınırıdır). Aşırı ısınma pil ömrünü ve şişme riskini artırır.`,
+    });
+  }
+
+  // 6c. Battery manufacture date (LLB MAN) newer than phone manufacture date (> 45 days)
   let batteryLikelyReplaced = false;
-  if (ageMonths !== null && ageMonths >= 18 && battery.cycleCount !== null) {
+  if (deviceMfgMs !== null && battery.manufactureDateRaw) {
+    const llbManParsed = parseFlexibleSamsungDate(battery.manufactureDateRaw);
+    if (llbManParsed && llbManParsed.utcMs - deviceMfgMs > 45 * 86_400_000) {
+      batteryLikelyReplaced = true;
+      score -= 6;
+      findings.push({
+        id: 'battery-manufactured-after-device',
+        severity: 'info',
+        title: `Pil Telefondan Daha Yeni Tarihte Üretilmiş (${llbManParsed.label}) — Pil Değiştirilmiş`,
+        description: `Telefon ${identity.manufactureDateLabel} üretimli olmasına karşın takılı pilin üretim tarihi ${llbManParsed.label}. Pilin sonradan değiştirildiği anlaşılıyor; değişimin yetkili serviste orijinal pil ile yapılıp yapılmadığını satıcıya sorun.`,
+      });
+    }
+  }
+
+  // 6d. Battery counter reset / Self Repair Assistant suspicion (>= 18m old device, recent FirstUse/LLB CAL < 90d, < 30 cycles)
+  let counterResetFlagged = false;
+  if (ageMonths !== null && ageMonths >= 18 && battery.cycleCount !== null && battery.cycleCount < 30) {
+    const recentDate =
+      parseFlexibleSamsungDate(battery.firstUseDateRaw) ??
+      parseFlexibleSamsungDate(battery.calibrationDateRaw);
+    if (recentDate) {
+      const daysSince = Math.floor((referenceDate.getTime() - recentDate.utcMs) / 86_400_000);
+      if (daysSince >= -7 && daysSince <= 90) {
+        batteryLikelyReplaced = true;
+        counterResetFlagged = true;
+        score -= 8;
+        findings.push({
+          id: 'battery-counter-reset-suspected',
+          severity: 'warning',
+          title: 'Pil Değişimi veya Sayaç Sıfırlaması Şüphesi',
+          description: `Telefon ${identity.manufactureDateLabel} üretimli olmasına karşın pilin ilk kullanım/kalibrasyon tarihi çok yeni (${recentDate.label}) ve döngü sayısı yalnızca ${battery.cycleCount}. Pil yakın zamanda değiştirilmiş veya Self Repair Assistant üzerinden pil sayacı sıfırlanmış olabilir.`,
+        });
+      }
+    }
+  }
+
+  if (!counterResetFlagged && ageMonths !== null && ageMonths >= 18 && battery.cycleCount !== null) {
     if (battery.cycleCount < 75) {
       batteryLikelyReplaced = true;
       score -= 6;
@@ -824,7 +902,16 @@ export function evaluateDeviceRisks(params: {
     }
   }
 
-  // 7. Battery wear & high cycle warnings (never contradict fake/dead/replaced battery!)
+  // 7. Battery wear & generational cycle life warnings (never contradict fake/dead/replaced battery!)
+  const ratedCycles = battery.ratedCycles ?? lookupModelSpec(identity.modelCode)?.ratedCycles ?? 800;
+  const highCycleThreshold = ratedCycles >= 2000 ? 1600 : ratedCycles >= 1000 ? 800 : 500;
+  const healthyCycleLimit = Math.round(ratedCycles * 0.5);
+  const isFactoryFresh =
+    (ageMonths === null || ageMonths < 6) &&
+    battery.cycleCount !== null &&
+    battery.cycleCount <= 15 &&
+    (battery.healthPercent === null || battery.healthPercent >= 99);
+
   if (battery.healthPercent !== null && battery.healthPercent < 80) {
     batteryHasProblem = true;
     score -= 15;
@@ -835,33 +922,36 @@ export function evaluateDeviceRisks(params: {
       description:
         'Batarya kapasitesi fabrika değerinin %80 altına inmiş. Günlük kullanımda ekran süresi hissedilir biçimde kısalacaktır; pazarlıkta batarya değişim maliyetini göz önünde bulundurun.',
     });
-  } else if (battery.cycleCount !== null && battery.cycleCount >= 800) {
+  } else if (battery.cycleCount !== null && battery.cycleCount >= highCycleThreshold) {
     batteryHasProblem = true;
     score -= 12;
     findings.push({
       id: 'battery-high-cycles',
       severity: 'warning',
-      title: `Yüksek Şarj Döngüsü (${battery.cycleCount} Kez Şarj Edilmiş)`,
+      title: `Yüksek Şarj Döngüsü (${battery.cycleCount} / ${ratedCycles} Döngü)`,
       description:
         battery.healthPercent !== null
-          ? `Telefon bugüne kadar ${battery.cycleCount} tam şarj döngüsü tamamlamış (sistem pil sağlığı beyanı %${battery.healthPercent}). Yüksek döngülü bataryalarda yoğun yük altında ani yüzdelik düşüşler yaşanabilir.`
-          : 'Telefon bugüne kadar 800 döngünün üzerinde şarj edilmiş. Lityum-iyon bataryalar bu seviyeden sonra daha hızlı kapasite kaybedebilir.',
+          ? `Telefon bugüne kadar ${battery.cycleCount} tam şarj döngüsü tamamlamış (bu modelin tasarım pil ömrü ~${ratedCycles} döngü, sistem sağlık beyanı %${battery.healthPercent}). Yüksek döngülü bataryalarda yoğun yük altında ani yüzdelik düşüşler yaşanabilir.`
+          : `Telefon bugüne kadar ${battery.cycleCount} döngü şarj edilmiş (model tasarım ömrü ~${ratedCycles} döngü). Lityum-iyon bataryalar bu seviyeden sonra daha hızlı kapasite kaybedebilir.`,
     });
   } else if (
     !batteryHasProblem &&
     !batteryLikelyReplaced &&
     battery.healthPercent !== null &&
     battery.healthPercent >= 90 &&
-    (battery.cycleCount === null || battery.cycleCount < 500)
+    (battery.cycleCount === null || battery.cycleCount < healthyCycleLimit || isFactoryFresh)
   ) {
     findings.push({
       id: 'battery-healthy',
       severity: 'good',
-      title: `Batarya Kondisyonu Çok İyi (%${battery.healthPercent})`,
-      description:
-        battery.cycleCount !== null
-          ? `Pil sağlığı %${battery.healthPercent} seviyesinde ve ${battery.cycleCount} şarj döngüsünde. Batarya günlük kullanım için oldukça sağlıklı durumda.`
-          : `Pil sağlığı %${battery.healthPercent} seviyesinde ölçüldü.`,
+      title: isFactoryFresh
+        ? `Batarya Sıfır Ayarında (%${battery.healthPercent})`
+        : `Batarya Kondisyonu Çok İyi (%${battery.healthPercent})`,
+      description: isFactoryFresh
+        ? `Pil sağlığı %${battery.healthPercent} ve yalnızca ${battery.cycleCount} şarj döngüsünde (sıfır cihazlarda fabrika kalite kontrol testleri kaynaklı 15 döngüye kadar sayaç ve %99 sağlık tamamen normaldir).`
+        : battery.cycleCount !== null
+        ? `Pil sağlığı %${battery.healthPercent} seviyesinde ve ${battery.cycleCount} / ${ratedCycles} şarj döngüsünde. Batarya günlük kullanım için oldukça sağlıklı durumda.`
+        : `Pil sağlığı %${battery.healthPercent} seviyesinde ölçüldü.`,
     });
   }
 
@@ -897,6 +987,103 @@ export function evaluateDeviceRisks(params: {
       title: 'Depolama Kapasitesi Otomatik Okunamadı',
       description:
         'Cihazın /data depolama bölümü okunamadı; toplam GB kapasitesini Ayarlar > Cihaz Bakımı > Depolama ekranından teyit edin.',
+    });
+  }
+
+  // 9b. Hidden system crashes, kernel panic & watchdog restarts (TASK-005)
+  if (stability) {
+    const hasInstability =
+      stability.kernelPanicInBootReason ||
+      stability.dropboxWatchdogCount >= 1 ||
+      stability.dropboxRecent7dCrashCount >= 2 ||
+      stability.dropboxLastKmsgCount >= 2;
+    if (hasInstability) {
+      const severe =
+        stability.kernelPanicInBootReason &&
+        (stability.dropboxLastKmsgCount >= 2 || stability.dropboxRecent7dCrashCount >= 2);
+      score -= severe ? 20 : 12;
+      const parts: string[] = [];
+      if (stability.kernelPanicInBootReason && stability.bootReason) {
+        parts.push(`son açılış nedeni: ${stability.bootReason}`);
+      }
+      if (stability.dropboxLastKmsgCount > 0) {
+        parts.push(`${stability.dropboxLastKmsgCount} çekirdek çökmesi (LAST_KMSG)`);
+      }
+      if (stability.dropboxWatchdogCount > 0) {
+        parts.push(`${stability.dropboxWatchdogCount} donma/watchdog kaydı`);
+      }
+      if (stability.dropboxRecent7dCrashCount > 0) {
+        parts.push(`son 7 günde ${stability.dropboxRecent7dCrashCount} sistem çökmesi`);
+      }
+      findings.push({
+        id: 'system-instability-crashes',
+        severity: severe ? 'critical' : 'warning',
+        title: 'Telefon Geçmişinde Çekirdek Çökmesi / Beklenmedik Kapanma Kayıtları Var',
+        description: `Sistem çökme günlüğünde kararsızlık izleri bulundu (${parts.join(', ')}). Anakart, bellek, depolama veya güç entegresinde rastgele yeniden başlatmaya yol açan bir arıza olabilir.`,
+      });
+    }
+  }
+
+  // 9c. USB-C moisture & SuperSpeed 3.x vs 2.0 check (TASK-006)
+  if (connectivity?.usbMoistureDetected === true) {
+    score -= 15;
+    findings.push({
+      id: 'usb-moisture-detected',
+      severity: 'warning',
+      title: 'Şarj Soketinde Aktif Nem / Sıvı Uyarısı Algılandı',
+      description:
+        'USB-C port denetleyicisi şu an nem veya yabancı madde (contaminant) tespit ediyor. Port içinde korozyon, sıvı kalıntısı veya takılı kalmış nem sensörü arızası olabilir; SIM tepsisindeki fiziksel sıvı temas etiketini de mutlaka gözle kontrol edin.',
+    });
+  } else if ((connectivity?.usbMoistureLogCount ?? 0) > 0) {
+    findings.push({
+      id: 'usb-moisture-recent-log',
+      severity: 'info',
+      title: 'Sistem Günlüğünde Yakın Tarihli USB Nem Uyarısı Görüldü',
+      description:
+        'Son sistem kayıtlarında şarj portu nem koruması olayları var. Nemli/kirli kablo veya port içi korozyon nedeniyle oluşabilir; SIM tepsisi yuvasındaki sıvı temas etiketini gözle kontrol edin.',
+    });
+  }
+
+  if (connectivity?.supportsUsb3Expected === true && connectivity.usbConnectionSpeed === 'usb2') {
+    findings.push({
+      id: 'usb-speed-downgrade-check',
+      severity: 'info',
+      title: 'USB 3.2 Destekli Model Şu An USB 2.0 Hızında Bağlı (Kablo / Soket Kontrolü)',
+      description: `${identity.marketingName} donanımsal olarak USB 3.2 yüksek hız destekler ancak şu an USB 2.0 (${connectivity.usbSpeedRaw || 'high-speed'}) hızında bağlı. Kullandığınız kablo (çoğu şarj kablosu USB 2.0’dır) veya bilgisayar portu USB 2.0 ise bu normaldir; mavi uçlu USB 3 kablo ve portla da 2.0 çıkıyorsa yan sanayi alt bord veya pin hasarı olabilir.`,
+    });
+  }
+
+  // 9d. Samsung FOTA official software, binary bit & 2026 security update EOL (TASK-007)
+  if (software.fotaStatus === 'higher_binary_downgrade_locked') {
+    score -= 10;
+    findings.push({
+      id: 'fota-higher-binary-bit',
+      severity: 'warning',
+      title: `Bootloader Revizyonu (Bit ${software.binaryBit || '?'}) Resmi Sürümden Yüksek — Geri Dönülemez`,
+      description:
+        software.fotaSummary ||
+        'Telefondaki bootloader binary revizyonu, aktif bölgenin en güncel resmi sürümünden daha yüksek; eski resmi sürüme geri dönüş donanımsal olarak engellenmiştir.',
+    });
+  } else if (software.fotaStatus === 'unofficial_or_csc_mismatch') {
+    score -= 8;
+    findings.push({
+      id: 'fota-unofficial-or-csc-mismatch',
+      severity: 'warning',
+      title: 'Yüklü Yazılım Aktif Bölgenin (CSC) Resmi Güncelleme Listesinde Bulunamadı',
+      description:
+        software.fotaSummary ||
+        'Cihazdaki yazılım kodu bu bölge kodunun resmi Samsung FOTA listesinde yer almıyor. Bölge kodu değiştirildiği için otomatik güncelleme alamıyor veya test/beta yazılım yüklü olabilir.',
+    });
+  }
+
+  if (identity.isSamsungDevice !== false && software.updateCadence === 'eol') {
+    findings.push({
+      id: 'software-update-eol',
+      severity: 'info',
+      title: `Güvenlik Güncellemesi Desteği Sona Ermiş Model`,
+      description: `${identity.marketingName}: ${
+        software.updateSupportLabel || 'Samsung’un resmi güvenlik güncellemesi desteği sona ermiştir'
+      }. Cihaz çalışmaya devam eder ancak artık yeni güvenlik yaması almayacaktır.`,
     });
   }
 
@@ -997,6 +1184,7 @@ export function recomputeReportWithPhysicalChecks(
     suspiciousApps,
     connectivity: baseReport.connectivity,
     accounts: baseReport.accounts,
+    stability: baseReport.stability,
   });
 
   return {
@@ -1021,6 +1209,7 @@ export function buildInspectionReport(params: {
   displayHardware: DeviceDisplayHardware;
   connectivity?: DeviceConnectivity;
   accounts?: DeviceAccounts | null;
+  stability?: DeviceStability | null;
   physicalChecks?: PhysicalCheckItem[];
   apkTelemetry?: CompanionApkTelemetry | null;
   inspectedAt?: Date;
@@ -1038,6 +1227,7 @@ export function buildInspectionReport(params: {
     referenceDate: now,
     connectivity: params.connectivity,
     accounts: params.accounts,
+    stability: params.stability,
   });
 
   return {
@@ -1057,6 +1247,7 @@ export function buildInspectionReport(params: {
     displayHardware: params.displayHardware,
     connectivity: params.connectivity,
     accounts: params.accounts,
+    stability: params.stability,
     findings: evaluation.findings,
   };
 }

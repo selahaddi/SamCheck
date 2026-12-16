@@ -48,15 +48,18 @@ export const BatteryDetailsView: React.FC<BatteryDetailsViewProps> = ({
     b.asocPercent !== undefined &&
     Math.abs(b.bsohPercent - b.asocPercent) >= 3;
 
+  const ratedCycles = b.ratedCycles ?? 1000;
+  const highCycleThreshold = ratedCycles >= 2000 ? 1600 : ratedCycles >= 1000 ? 800 : 500;
+  const cycleRatio = b.cycleCount !== null ? Math.min(100, (b.cycleCount / ratedCycles) * 100) : 0;
   const cycleTier =
     b.cycleCount === null
       ? { label: 'Cihaz Bildirmiyor', cls: 'pill-muted', pct: 0 }
-      : b.cycleCount < 300
-      ? { label: 'Az Kullanılmış (Mükemmel)', cls: 'pill-green', pct: Math.min(100, (b.cycleCount / 1000) * 100) }
-      : b.cycleCount < 600
-      ? { label: 'Normal Kullanım (İyi)', cls: 'pill-blue', pct: Math.min(100, (b.cycleCount / 1000) * 100) }
-      : b.cycleCount < 800
-      ? { label: 'Orta-Yüksek Kullanım', cls: 'pill-amber', pct: Math.min(100, (b.cycleCount / 1000) * 100) }
+      : b.cycleCount < Math.round(ratedCycles * 0.3)
+      ? { label: 'Az Kullanılmış (Mükemmel)', cls: 'pill-green', pct: cycleRatio }
+      : b.cycleCount < Math.round(ratedCycles * 0.6)
+      ? { label: 'Normal Kullanım (İyi)', cls: 'pill-blue', pct: cycleRatio }
+      : b.cycleCount < highCycleThreshold
+      ? { label: 'Orta-Yüksek Kullanım', cls: 'pill-amber', pct: cycleRatio }
       : { label: 'Yüksek Döngü (Yıpranmış)', cls: 'pill-red', pct: 100 };
 
   return (
@@ -128,7 +131,7 @@ export const BatteryDetailsView: React.FC<BatteryDetailsViewProps> = ({
                 <span>
                   Şarj Döngü Ömrü (
                   {b.cycleCount !== null
-                    ? `${b.cycleCount} / 1000 Döngü${b.cycleCountIsEstimatedRaw ? ' • Tahmini (ham sayaç)' : ''}`
+                    ? `${b.cycleCount} / ${ratedCycles} Döngü${b.cycleCountIsEstimatedRaw ? ' • Tahmini (ham sayaç)' : ''}`
                     : 'Gizli'}
                   )
                 </span>
@@ -138,9 +141,9 @@ export const BatteryDetailsView: React.FC<BatteryDetailsViewProps> = ({
                 <div className="progress-track">
                   <div
                     className={`progress-fill ${
-                      b.cycleCount >= 800
+                      b.cycleCount >= highCycleThreshold
                         ? 'bar-red'
-                        : b.cycleCount >= 600
+                        : b.cycleCount >= Math.round(ratedCycles * 0.6)
                         ? 'bar-amber'
                         : 'bar-blue'
                     }`}
@@ -234,11 +237,53 @@ export const BatteryDetailsView: React.FC<BatteryDetailsViewProps> = ({
 
           <div className="orig-metric-tile">
             <span className="orig-tile-label">
-              <Calendar size={13} className="inline-icon" /> Batarya Kalibrasyon Tarihi
+              <Calendar size={13} className="inline-icon" /> Pil İlk Kullanım &amp; Kalibrasyon
             </span>
-            <strong className="orig-tile-val">{b.calibrationDateLabel || 'Kayıt Yok'}</strong>
+            <strong className="orig-tile-val">
+              {b.firstUseDateLabel || b.calibrationDateLabel || 'Kayıt Yok'}
+            </strong>
             <span className="orig-tile-sub">
-              Üretim: {report.identity.manufactureDateLabel}
+              {b.manufactureDateLabel
+                ? `Pil Üretim: ${b.manufactureDateLabel}`
+                : b.llbDiffWeeks !== null && b.llbDiffWeeks !== undefined
+                ? `Kalibrasyondan beri: ~${b.llbDiffWeeks} hafta`
+                : `Cihaz Üretim: ${report.identity.manufactureDateLabel}`}
+            </span>
+          </div>
+
+          <div
+            className={`orig-metric-tile ${
+              b.maxTempHistoryCelsius !== null &&
+              b.maxTempHistoryCelsius !== undefined &&
+              b.maxTempHistoryCelsius >= 60
+                ? 'tile-bad'
+                : ''
+            }`}
+          >
+            <span className="orig-tile-label">
+              <Thermometer size={13} className="inline-icon" /> Tarihsel Maks. Sıcaklık
+            </span>
+            <strong
+              className={`orig-tile-val ${
+                b.maxTempHistoryCelsius !== null &&
+                b.maxTempHistoryCelsius !== undefined &&
+                b.maxTempHistoryCelsius >= 60
+                  ? 'text-red'
+                  : ''
+              }`}
+            >
+              {b.maxTempHistoryCelsius !== null && b.maxTempHistoryCelsius !== undefined
+                ? `${b.maxTempHistoryCelsius.toFixed(1)} °C`
+                : 'Kayıt Yok'}
+            </strong>
+            <span className="orig-tile-sub">
+              {b.maxTempHistoryCelsius !== null &&
+              b.maxTempHistoryCelsius !== undefined &&
+              b.maxTempHistoryCelsius >= 60
+                ? '60 °C üstü aşırı ısınma geçmişi!'
+                : b.batteryTypeCode
+                ? `Hücre kodu: ${b.batteryTypeCode}`
+                : 'Normal termal geçmiş'}
             </span>
           </div>
 

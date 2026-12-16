@@ -288,29 +288,124 @@ export const VerificationReportView: React.FC<VerificationReportViewProps> = ({
     {
       id: 'battery-health',
       component: 'Batarya Sağlığı, Döngü & Orijinallik Bayrağı',
-      expected: '%80+ Sağlık • USE_FAKE_BATTERY = false',
+      expected: `%80+ Sağlık • Model Ömrü ~${report.battery.ratedCycles ?? 1000} Döngü`,
       actual: `${
         report.battery.healthPercent !== null
           ? `%${report.battery.healthPercent}`
           : report.battery.healthStatusLabel
       } • ${
-        report.battery.cycleCount !== null ? `${report.battery.cycleCount} Döngü` : 'Döngü Gizli'
+        report.battery.cycleCount !== null
+          ? `${report.battery.cycleCount} / ${report.battery.ratedCycles ?? 1000} Döngü`
+          : 'Döngü Gizli'
+      }${
+        report.battery.maxTempHistoryCelsius && report.battery.maxTempHistoryCelsius >= 60
+          ? ` • Maks ${report.battery.maxTempHistoryCelsius.toFixed(1)}°C`
+          : ''
       }${report.battery.fakeBatteryFlag ? ' • SAHTE PİL BAYRAĞI!' : ''}`,
       status:
         report.battery.fakeBatteryFlag || report.battery.androidHealthCode === 4
           ? 'changed'
           : (report.battery.healthPercent !== null && report.battery.healthPercent < 80) ||
-            (report.battery.cycleCount !== null && report.battery.cycleCount >= 800)
+            (report.battery.cycleCount !== null &&
+              report.battery.cycleCount >=
+                ((report.battery.ratedCycles ?? 1000) >= 2000
+                  ? 1600
+                  : (report.battery.ratedCycles ?? 1000) >= 1000
+                  ? 800
+                  : 500)) ||
+            (report.battery.maxTempHistoryCelsius !== null &&
+              report.battery.maxTempHistoryCelsius !== undefined &&
+              report.battery.maxTempHistoryCelsius >= 60)
           ? 'attention'
           : 'normal',
       statusLabel:
         report.battery.fakeBatteryFlag || report.battery.androidHealthCode === 4
           ? 'Sahte / Arızalı!'
           : (report.battery.healthPercent !== null && report.battery.healthPercent < 80) ||
-            (report.battery.cycleCount !== null && report.battery.cycleCount >= 800)
-          ? 'Yıpranmış'
+            (report.battery.maxTempHistoryCelsius !== null &&
+              report.battery.maxTempHistoryCelsius !== undefined &&
+              report.battery.maxTempHistoryCelsius >= 60)
+          ? 'Yıpranmış / Sıcaklık'
           : 'Normal',
     },
+    ...(report.identity.rfCalDateLabel
+      ? [
+          {
+            id: 'rfcal-date',
+            component: 'Anakart RF Kalibrasyon Tarihi (ril.rfcal_date)',
+            expected: `Kasa/Seri Üretimi (${report.identity.manufactureDateLabel}) ile Uyumlu`,
+            actual: `${report.identity.rfCalDateLabel}${
+              report.identity.rfCalDate2Raw ? ` (Hat 2: ${report.identity.rfCalDate2Raw})` : ''
+            }`,
+            status: (report.findings.some((f) => f.id === 'motherboard-case-date-mismatch')
+              ? 'attention'
+              : 'normal') as RowStatus,
+            statusLabel: report.findings.some((f) => f.id === 'motherboard-case-date-mismatch')
+              ? 'Tarih Uyuşmuyor!'
+              : 'Uyumlu',
+          },
+        ]
+      : []),
+    ...(report.software.fotaStatus || report.software.updateSupportLabel
+      ? [
+          {
+            id: 'fota-update-support',
+            component: 'Resmi Yazılım (FOTA) & 2026 Güncelleme Ömrü',
+            expected: 'Resmi OTA Uyumlu • Güncel Güvenlik Desteği',
+            actual: `${
+              report.software.fotaStatus === 'up_to_date'
+                ? 'En Güncel Resmi OTA'
+                : report.software.fotaStatus === 'official_outdated'
+                ? `Resmi (Yeni Sürüm: ${report.software.fotaLatestPda || 'var'})`
+                : report.software.fotaStatus === 'higher_binary_downgrade_locked'
+                ? `Yüksek Binary Bit (${report.software.binaryBit || '?'})`
+                : report.software.fotaStatus === 'unofficial_or_csc_mismatch'
+                ? 'CSC / Resmi OTA Listesinde Yok'
+                : 'Çevrimdışı'
+            }${report.software.updateSupportLabel ? ` • ${report.software.updateSupportLabel}` : ''}`,
+            status: (report.software.fotaStatus === 'higher_binary_downgrade_locked' ||
+            report.software.fotaStatus === 'unofficial_or_csc_mismatch'
+              ? 'attention'
+              : report.software.updateCadence === 'eol'
+              ? 'unknown'
+              : 'normal') as RowStatus,
+            statusLabel:
+              report.software.fotaStatus === 'higher_binary_downgrade_locked'
+                ? 'Geri Dönülemez Bit'
+                : report.software.fotaStatus === 'unofficial_or_csc_mismatch'
+                ? 'OTA Uyumsuz'
+                : report.software.updateCadence === 'eol'
+                ? 'Desteği Bitti (EOL)'
+                : 'Resmi / Destekli',
+          },
+        ]
+      : []),
+    ...(report.stability
+      ? [
+          {
+            id: 'system-stability',
+            component: 'Sistem Kararlılığı & Çökme Geçmişi (DropBox)',
+            expected: 'Çekirdek Çökmesi / Watchdog Yok',
+            actual: `${
+              report.stability.kernelPanicInBootReason ||
+              report.stability.dropboxLastKmsgCount > 0 ||
+              report.stability.dropboxWatchdogCount > 0
+                ? `Çökme: ${report.stability.dropboxLastKmsgCount} LAST_KMSG, ${report.stability.dropboxWatchdogCount} Watchdog`
+                : 'Son sıfırlamadan beri çökme kaydı yok'
+            }${
+              report.stability.bootCount !== null
+                ? ` • Son sıfırlamadan beri açılış: ${report.stability.bootCount}`
+                : ''
+            }`,
+            status: (report.findings.some((f) => f.id === 'system-instability-crashes')
+              ? 'attention'
+              : 'normal') as RowStatus,
+            statusLabel: report.findings.some((f) => f.id === 'system-instability-crashes')
+              ? 'Kararsızlık Riski!'
+              : 'Temiz',
+          },
+        ]
+      : []),
     {
       id: 'battery-temp',
       component: 'Batarya Sıcaklık Sensörü (NTC Thermistor)',
@@ -458,21 +553,29 @@ export const VerificationReportView: React.FC<VerificationReportViewProps> = ({
           },
           {
             id: 'charging-port',
-            component: 'Şarj Soketi & Şarj Entegresi',
-            expected: 'USB Bağlıyken Pozitif Akım',
-            actual:
-              conn.chargingCurrentMa !== null ? `${conn.chargingCurrentMa} mA` : 'Ölçülemedi',
-            status: (conn.chargingPortOk === true
-              ? 'normal'
-              : conn.chargingPortOk === false
+            component: 'Şarj Soketi, USB Veri Hızı & Nem Kontrolü',
+            expected: conn.supportsUsb3Expected
+              ? 'Pozitif Akım • USB 3.2 (Kablo/Port) • Kuru'
+              : 'USB Bağlıyken Pozitif Akım • Kuru',
+            actual: `${
+              conn.chargingCurrentMa !== null ? `${conn.chargingCurrentMa} mA` : 'Akım ölçülemedi'
+            }${
+              conn.usbConnectionSpeed && conn.usbConnectionSpeed !== 'unknown'
+                ? ` • ${conn.usbConnectionSpeed === 'usb3' ? 'USB 3.x' : 'USB 2.0'}`
+                : ''
+            }${conn.usbMoistureDetected ? ' • NEM ALGILANDI!' : ' • Nem yok (SIM tepsisi LDI gözle bakılmalı)'}`,
+            status: (conn.usbMoistureDetected || conn.chargingPortOk === false
               ? 'attention'
+              : conn.chargingPortOk === true
+              ? 'normal'
               : 'unknown') as RowStatus,
-            statusLabel:
-              conn.chargingPortOk === true
-                ? 'Şarj Oluyor'
-                : conn.chargingPortOk === false
-                ? 'Akım Yok!'
-                : 'Pil Dolu / Ölçülemedi',
+            statusLabel: conn.usbMoistureDetected
+              ? 'Nem / Sıvı Uyarısı!'
+              : conn.chargingPortOk === true
+              ? 'Şarj Oluyor'
+              : conn.chargingPortOk === false
+              ? 'Akım Yok!'
+              : 'Pil Dolu / Ölçülemedi',
           },
         ]
       : []),

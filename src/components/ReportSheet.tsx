@@ -114,6 +114,20 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
               <dt>Üretim Tarihi</dt>
               <dd>{report.identity.manufactureDateLabel}</dd>
             </div>
+            {report.identity.rfCalDateLabel && (
+              <div>
+                <dt>Anakart RF Kalibrasyon</dt>
+                <dd
+                  className={
+                    report.findings.some((f) => f.id === 'motherboard-case-date-mismatch')
+                      ? 'r-bad'
+                      : ''
+                  }
+                >
+                  {report.identity.rfCalDateLabel}
+                </dd>
+              </div>
+            )}
             <div>
               <dt>Menşei Durumu</dt>
               <dd className={report.identity.origin === 'FOREIGN' ? 'r-bad' : report.identity.origin === 'TR_OFFICIAL' ? 'r-good' : 'r-muted'}>
@@ -216,17 +230,53 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
               </dd>
             </div>
             <div>
-              <dt>Yazılım Orijinalliği</dt>
-              <dd className={!report.security.isOfficialRom ? 'r-bad' : 'r-good'}>
-                {report.security.isOfficialRom ? 'Resmi Samsung Yazılımı' : 'Özel / Test Yazılımı'}
+              <dt>Yazılım Orijinalliği &amp; FOTA</dt>
+              <dd
+                className={
+                  !report.security.isOfficialRom ||
+                  report.software.fotaStatus === 'higher_binary_downgrade_locked' ||
+                  report.software.fotaStatus === 'unofficial_or_csc_mismatch'
+                    ? 'r-bad'
+                    : 'r-good'
+                }
+              >
+                {!report.security.isOfficialRom
+                  ? 'Özel / Test Yazılımı'
+                  : report.software.fotaStatus === 'up_to_date'
+                  ? 'En Güncel Resmi Samsung Yazılımı'
+                  : report.software.fotaStatus === 'official_outdated'
+                  ? `Resmi Yazılım (Yeni OTA: ${report.software.fotaLatestPda || 'Mevcut'})`
+                  : report.software.fotaStatus === 'higher_binary_downgrade_locked'
+                  ? `Geri Dönülemez Binary Bit (${report.software.binaryBit || '?'})`
+                  : report.software.fotaStatus === 'unofficial_or_csc_mismatch'
+                  ? 'Resmi OTA Listesinde Yok (CSC Uyumsuz)'
+                  : 'Resmi Samsung Yazılımı'}
               </dd>
             </div>
             <div>
-              <dt>Sistem Sürümü</dt>
+              <dt>Sistem Sürümü &amp; 2026 Desteği</dt>
               <dd>
                 {report.software.oneUiVersion} • {report.software.androidVersion}
+                {report.software.updateSupportLabel ? ` • ${report.software.updateSupportLabel}` : ''}
               </dd>
             </div>
+            {report.stability && (
+              <div>
+                <dt>Sistem Kararlılığı (DropBox)</dt>
+                <dd
+                  className={
+                    report.findings.some((f) => f.id === 'system-instability-crashes') ? 'r-bad' : 'r-good'
+                  }
+                >
+                  {report.findings.some((f) => f.id === 'system-instability-crashes')
+                    ? `Çökme Kaydı Var (LAST_KMSG: ${report.stability.dropboxLastKmsgCount})`
+                    : 'Son sıfırlamadan beri çökme kaydı yok'}
+                  {report.stability.bootCount !== null
+                    ? ` • Açılış (sıfırlamadan beri): ${report.stability.bootCount}`
+                    : ''}
+                </dd>
+              </div>
+            )}
           </dl>
         </section>
 
@@ -255,14 +305,37 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
               <dt>Toplam Şarj Döngüsü</dt>
               <dd>
                 {report.battery.cycleCount !== null
-                  ? `${report.battery.cycleCount} Kez Şarj Edilmiş`
+                  ? `${report.battery.cycleCount} / ${report.battery.ratedCycles ?? 1000} Döngü${
+                      report.battery.cycleCountIsEstimatedRaw ? ' (Tahmini ham sayaç)' : ''
+                    }`
                   : 'Cihaz Tarafından Bildirilmedi'}
               </dd>
             </div>
-            {report.battery.calibrationDateLabel && (
+            {(report.battery.firstUseDateLabel || report.battery.calibrationDateLabel) && (
               <div>
-                <dt>Batarya Kalibrasyon Tarihi</dt>
-                <dd>{report.battery.calibrationDateLabel}</dd>
+                <dt>Pil İlk Kullanım / Kalibrasyon</dt>
+                <dd>
+                  {report.battery.firstUseDateLabel || report.battery.calibrationDateLabel}
+                  {report.battery.maxTempHistoryCelsius !== null &&
+                  report.battery.maxTempHistoryCelsius !== undefined
+                    ? ` • Maks. Sıcaklık: ${report.battery.maxTempHistoryCelsius.toFixed(1)} °C`
+                    : ''}
+                </dd>
+              </div>
+            )}
+            {report.connectivity && (
+              <div>
+                <dt>USB Hızı &amp; Sıvı / LDI Notu</dt>
+                <dd className={report.connectivity.usbMoistureDetected ? 'r-bad' : ''}>
+                  {report.connectivity.usbConnectionSpeed === 'usb3'
+                    ? 'USB 3.x (SuperSpeed)'
+                    : report.connectivity.usbConnectionSpeed === 'usb2'
+                    ? 'USB 2.0'
+                    : 'Standart USB'}
+                  {report.connectivity.usbMoistureDetected
+                    ? ' • AKTİF NEM ALGILANDI!'
+                    : ' • Aktif nem yok (SIM tepsisi LDI etiketi gözle kontrol edilmelidir)'}
+                </dd>
               </div>
             )}
             <div>

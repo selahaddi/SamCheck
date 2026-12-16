@@ -12,6 +12,7 @@ import {
   DeviceDisplayHardware,
   DeviceInspectionReport,
   DeviceScreenshotResult,
+  DeviceStability,
   ForcedActionResult,
   HardwareAttestationResult,
   ForcedTestActionType,
@@ -28,6 +29,7 @@ import {
   formatYyyyMmDdTurkish,
   inferMarketingStorageGb,
   lookupModelSpec,
+  parseFlexibleSamsungDate,
   resolveMarketingName,
   validateImeiLuhn,
 } from '../src/shared/samsungDatabase';
@@ -42,6 +44,13 @@ import {
   TELEMETRY_SESSION_TOKEN,
 } from './phoneTestServer';
 import { prefetchRevocationList, verifyAttestationChain } from './keyAttestation';
+import {
+  detectHostUsbSpeed,
+  parseUdcSpeed,
+  parseUsbMoistureStatus,
+  UsbConnectionSpeed,
+} from './usbSpeedService';
+import { checkSamsungFotaVersion, extractBootloaderBinaryBit } from './fotaService';
 import crypto from 'node:crypto';
 
 const execFileAsync = promisify(execFile);
@@ -164,6 +173,14 @@ export function parseBatteryDumpsys(
   isCharging: boolean;
   chargingSource: string;
   calibrationDateLabel: string | null;
+  calibrationDateRaw: string | null;
+  firstUseDateRaw: string | null;
+  firstUseDateLabel: string | null;
+  manufactureDateRaw: string | null;
+  manufactureDateLabel: string | null;
+  llbCurrentRaw: string | null;
+  llbDiffWeeks: number | null;
+  maxTempHistoryCelsius: number | null;
   fakeBatteryFlag: boolean | null;
   voltageMv: number | null;
   currentMa: number | null;
@@ -206,10 +223,42 @@ export function parseBatteryDumpsys(
     healthSource = 'asoc';
   }
 
-  const llbCalRaw = getVal('LLB CAL');
-  const calibrationDateLabel = formatYyyyMmDdTurkish(llbCalRaw);
+  const llbCalRawVal = getVal('LLB CAL');
+  const llbCalParsed = parseFlexibleSamsungDate(llbCalRawVal);
+  const calibrationDateLabel = llbCalParsed?.label ?? formatYyyyMmDdTurkish(llbCalRawVal);
+  const calibrationDateRaw = llbCalParsed?.raw8 ?? null;
+
+  const firstUseRawVal = getVal('battery FirstUseDate') ?? getVal('FirstUseDate');
+  const firstUseParsed = parseFlexibleSamsungDate(firstUseRawVal);
+  const firstUseDateRaw = firstUseParsed?.raw8 ?? null;
+  const firstUseDateLabel = firstUseParsed?.label ?? null;
+
+  const llbManRawVal = getVal('LLB MAN');
+  const llbManParsed = parseFlexibleSamsungDate(llbManRawVal);
+  const manufactureDateRaw = llbManParsed?.raw8 ?? null;
+  const manufactureDateLabel = llbManParsed?.label ?? null;
+
+  const llbCurrentRaw = getVal('LLB CURRENT');
+  const llbDiffRaw = getVal('LLB DIFF');
+  let llbDiffWeeks: number | null = null;
+  if (llbDiffRaw !== null) {
+    const diffNum = parseInt(llbDiffRaw, 10);
+    if (!Number.isNaN(diffNum) && diffNum >= 0 && diffNum <= 1000) {
+      llbDiffWeeks = diffNum;
+    }
+  }
+
+  const maxTempRaw = getVal('mSavedBatteryMaxTemp');
+  let maxTempHistoryCelsius: number | null = null;
+  if (maxTempRaw !== null) {
+    const mt = parseInt(maxTempRaw, 10);
+    if (!Number.isNaN(mt) && mt > 0 && mt <= 1200) {
+      maxTempHistoryCelsius = Math.round((mt / 10) * 10) / 10;
+    }
+  }
+
   const refMs = (options.referenceDate ?? new Date()).getTime();
-  const llbCalMs = parseYyyyMmDdUtcMs(llbCalRaw);
+  const llbCalMs = llbCalParsed?.utcMs ?? parseYyyyMmDdUtcMs(llbCalRawVal);
   const inferredAgeDays =
     llbCalMs !== null && refMs >= llbCalMs ? Math.floor((refMs - llbCalMs) / 86_400_000) : null;
   const effectiveAgeDays =
@@ -318,6 +367,14 @@ export function parseBatteryDumpsys(
     isCharging,
     chargingSource,
     calibrationDateLabel,
+    calibrationDateRaw,
+    firstUseDateRaw,
+    firstUseDateLabel,
+    manufactureDateRaw,
+    manufactureDateLabel,
+    llbCurrentRaw,
+    llbDiffWeeks,
+    maxTempHistoryCelsius,
     fakeBatteryFlag,
     voltageMv,
     currentMa,
@@ -346,11 +403,13 @@ export function parseSysfsBatteryFallback(raw: string): {
   cycleCount: number | null;
   currentMa: number | null;
   designCapacityMah: number | null;
+  batteryTypeCode: string | null;
 } {
   let healthPercent: number | null = null;
   let cycleCount: number | null = null;
   let currentMa: number | null = null;
   let designCapacityMah: number | null = null;
+  let batteryTypeCode: string | null = null;
   for (const line of raw.split('\n')) {
     const trimmed = line.trim();
     if (trimmed.startsWith('ASOC=')) {
@@ -373,9 +432,91 @@ export function parseSysfsBatteryFallback(raw: string): {
       if (!Number.isNaN(val) && val > 500) {
         designCapacityMah = val > 20000 ? Math.round(val / 1000) : val;
       }
+    } else if (trimmed.startsWith('BTYPE=')) {
+      const val = trimmed.slice(6).trim();
+      if (val.length >= 2 && val.length <= 40 && !/permission denied/i.test(val)) {
+        batteryTypeCode = val;
+      }
     }
   }
-  return { healthPercent, cycleCount, currentMa, designCapacityMah };
+  return { healthPercent, cycleCount, currentMa, designCapacityMah, batteryTypeCode };
+}
+
+/**
+ * Parses `sys.boot.reason`, `settings get global boot_count`, and filtered `dumpsys dropbox`
+ * crash/reboot lines into a structured stability summary (root-free).
+ */
+export function parseStabilityDiagnostics(params: {
+  rawBootReason: string;
+  rawBootCount: string;
+  rawDropbox: string;
+  referenceDate?: Date;
+}): DeviceStability {
+  const bootReasonClean = (params.rawBootReason || '').trim() || null;
+  const kernelPanicInBootReason = Boolean(
+    bootReasonClean && /kernel_panic|watchdog|tz_err|modem_err|panic|ramdump/i.test(bootReasonClean)
+  );
+
+  const bootCountParsed = parseInt((params.rawBootCount || '').trim(), 10);
+  const bootCount =
+    !Number.isNaN(bootCountParsed) && bootCountParsed >= 0 ? bootCountParsed : null;
+
+  const refMs = (params.referenceDate ?? new Date()).getTime();
+  const sevenDaysMs = 7 * 86_400_000;
+  let dropboxLastKmsgCount = 0;
+  let dropboxRecent7dCrashCount = 0;
+  let dropboxTombstoneCount = 0;
+  let dropboxRestartCount = 0;
+  let dropboxWatchdogCount = 0;
+  const recentCrashSamples: string[] = [];
+
+  const dropboxLines = (params.rawDropbox || '')
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const dropboxReadOk = !/Permission Denial|SecurityException/i.test(params.rawDropbox || '');
+
+  for (const line of dropboxLines) {
+    const isLastKmsg = /SYSTEM_LAST_KMSG/i.test(line);
+    const isTombstone = /SYSTEM_TOMBSTONE/i.test(line);
+    const isRestart = /SYSTEM_RESTART|system_server_crash/i.test(line);
+    const isWatchdog = /watchdog/i.test(line);
+    if (!isLastKmsg && !isTombstone && !isRestart && !isWatchdog) continue;
+
+    if (isLastKmsg) dropboxLastKmsgCount++;
+    if (isTombstone) dropboxTombstoneCount++;
+    if (isRestart) dropboxRestartCount++;
+    if (isWatchdog) dropboxWatchdogCount++;
+
+    const tsMatch = line.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})/);
+    let isRecent = false;
+    if (tsMatch) {
+      const parsedMs = Date.parse(`${tsMatch[1]}T${tsMatch[2]}Z`);
+      if (!Number.isNaN(parsedMs) && refMs - parsedMs <= sevenDaysMs && parsedMs <= refMs + 86_400_000) {
+        isRecent = true;
+      }
+    }
+    if (isRecent && (isLastKmsg || isWatchdog || isRestart)) {
+      dropboxRecent7dCrashCount++;
+    }
+    if (recentCrashSamples.length < 5) {
+      recentCrashSamples.push(line.slice(0, 96));
+    }
+  }
+
+  return {
+    bootReason: bootReasonClean,
+    bootCount,
+    kernelPanicInBootReason,
+    dropboxLastKmsgCount,
+    dropboxRecent7dCrashCount,
+    dropboxTombstoneCount,
+    dropboxRestartCount,
+    dropboxWatchdogCount,
+    dropboxReadOk,
+    recentCrashSamples,
+  };
 }
 
 export function parseDfDataOutput(raw: string): {
@@ -649,6 +790,8 @@ interface StaticDeviceData {
   rawFingerprint: string;
   rawCameras: string;
   rawSensors: string;
+  rawStability: string;
+  rawUsbSpeedAndMoisture: string;
   imei1: string | null;
   imei2: string | null;
 }
@@ -681,6 +824,8 @@ async function readStaticDeviceData(serial: string): Promise<StaticDeviceData> {
     rawCameras,
     rawSensors,
     rawSlots,
+    rawStability,
+    rawUsbSpeedAndMoisture,
   ] = await Promise.all([
     runAdbSafe(['-s', serial, 'shell', 'df', '-k', '/data']),
     runAdbSafe(
@@ -713,6 +858,18 @@ async function readStaticDeviceData(serial: string): Promise<StaticDeviceData> {
       'dumpsys sensorservice 2>/dev/null | grep -iE "Total [0-9]+ h/w sensors|proximity|light|gyroscope|pressure|barometer" | head -n 120 || true',
     ]),
     runAdbSafe(['-s', serial, 'shell', 'getprop ro.multisim.simslotcount'], '', 3000),
+    runAdbSafe([
+      '-s',
+      serial,
+      'shell',
+      'echo "BOOT_REASON=$(getprop sys.boot.reason 2>/dev/null || getprop ro.boot.bootreason 2>/dev/null || true)"; echo "BOOT_COUNT=$(settings get global boot_count 2>/dev/null || true)"; echo "DROPBOX_START"; dumpsys dropbox 2>/dev/null | grep -E "SYSTEM_LAST_KMSG|SYSTEM_TOMBSTONE|SYSTEM_RESTART|system_server_crash|watchdog" | tail -n 60 || true',
+    ]),
+    runAdbSafe([
+      '-s',
+      serial,
+      'shell',
+      'echo "UDC_START"; cat /sys/class/udc/*/current_speed 2>/dev/null || true; echo "USB_START"; dumpsys usb 2>/dev/null | grep -iE "contaminant|isWaterDetected" | head -n 30 || true; echo "WATERLOG_START"; logcat -d -t 400 2>/dev/null | grep -iE "SUPPORT_WATER_PROTECTION_POPUP|WaterProtectionAlertDialog|mBatteryWaterConnector|isWaterDetected" | tail -n 20 || true',
+    ]),
   ]);
 
   const imei1 = await readImeiCandidates(serial, IMEI1_CALL_VARIANTS);
@@ -732,6 +889,8 @@ async function readStaticDeviceData(serial: string): Promise<StaticDeviceData> {
     rawFingerprint,
     rawCameras,
     rawSensors,
+    rawStability,
+    rawUsbSpeedAndMoisture,
     imei1,
     imei2,
   };
@@ -841,8 +1000,28 @@ export function buildConnectivity(params: {
   batteryLevel: number;
   usbPowered: boolean;
   currentMa: number | null;
+  supportsUsb3Expected?: boolean;
+  usbConnectionSpeed?: UsbConnectionSpeed;
+  usbSpeedRaw?: string | null;
+  usbSpeedSource?: string | null;
+  usbMoistureDetected?: boolean;
+  usbMoistureLogCount?: number;
 }): DeviceConnectivity {
-  const { props, rawTelephony, rawBluetooth, wifiTest, batteryLevel, usbPowered, currentMa } = params;
+  const {
+    props,
+    rawTelephony,
+    rawBluetooth,
+    wifiTest,
+    batteryLevel,
+    usbPowered,
+    currentMa,
+    supportsUsb3Expected,
+    usbConnectionSpeed,
+    usbSpeedRaw,
+    usbSpeedSource,
+    usbMoistureDetected,
+    usbMoistureLogCount,
+  } = params;
 
   const slotRaw = parseInt(props['ro.multisim.simslotcount'] || props['ro.vendor.multisim.simslotcount'] || '', 10);
   const simStates = (props['gsm.sim.state'] || props['vendor.gsm.sim.state'] || '')
@@ -884,6 +1063,12 @@ export function buildConnectivity(params: {
     wifiStrongestRssi: wifiTest ? wifiTest.strongestRssi : null,
     chargingPortOk,
     chargingCurrentMa: usbPowered ? currentMa : null,
+    supportsUsb3Expected,
+    usbConnectionSpeed,
+    usbSpeedRaw: usbSpeedRaw ?? null,
+    usbSpeedSource: usbSpeedSource ?? null,
+    usbMoistureDetected,
+    usbMoistureLogCount,
   };
 }
 
@@ -1277,6 +1462,8 @@ async function pollConnectedSamsungDeviceInternal(
       rawFingerprint,
       rawCameras,
       rawSensors,
+      rawStability,
+      rawUsbSpeedAndMoisture,
       imei1: staticImei1,
       imei2: staticImei2,
     } = st;
@@ -1299,7 +1486,7 @@ async function pollConnectedSamsungDeviceInternal(
           '-s',
           adbSerial,
           'shell',
-          'echo "ASOC=$(cat /sys/class/power_supply/battery/fg_asoc 2>/dev/null || true)"; echo "CYCLE=$(cat /sys/class/power_supply/battery/battery_cycle 2>/dev/null || true)"; echo "CURR=$(cat /sys/class/power_supply/battery/current_now 2>/dev/null || true)"; echo "DESIGN=$(cat /sys/class/power_supply/battery/charge_full_design /sys/class/power_supply/battery/fg_fullcapnom 2>/dev/null | head -n 1 || true)"',
+          'echo "ASOC=$(cat /sys/class/power_supply/battery/fg_asoc 2>/dev/null || true)"; echo "CYCLE=$(cat /sys/class/power_supply/battery/battery_cycle 2>/dev/null || true)"; echo "CURR=$(cat /sys/class/power_supply/battery/current_now 2>/dev/null || true)"; echo "DESIGN=$(cat /sys/class/power_supply/battery/charge_full_design /sys/class/power_supply/battery/fg_fullcapnom 2>/dev/null | head -n 1 || true)"; echo "BTYPE=$(cat /sys/class/power_supply/battery/batt_type 2>/dev/null || true)"',
         ],
         ''
       ),
@@ -1512,6 +1699,64 @@ async function pollConnectedSamsungDeviceInternal(
       (props['ril.imei'] && validateImeiLuhn(props['ril.imei']).valid ? props['ril.imei'] : null);
     const imei2 = staticImei2 && staticImei2 !== imei1 ? staticImei2 : null;
 
+    const modelSpec = lookupModelSpec(modelCode);
+    const rfCal1 = parseFlexibleSamsungDate(props['ril.rfcal_date']);
+    const rfCal2 = parseFlexibleSamsungDate(props['ril.rfcal_date2']);
+
+    // Parse stability block (BOOT_REASON, BOOT_COUNT, DROPBOX)
+    let rawBootReason = props['sys.boot.reason'] || props['ro.boot.bootreason'] || '';
+    let rawBootCount = '';
+    let rawDropbox = '';
+    const dropboxIdx = rawStability.indexOf('DROPBOX_START');
+    const stabilityHead = dropboxIdx >= 0 ? rawStability.slice(0, dropboxIdx) : rawStability;
+    if (dropboxIdx >= 0) rawDropbox = rawStability.slice(dropboxIdx + 'DROPBOX_START'.length);
+    for (const line of stabilityHead.split('\n')) {
+      const t = line.trim();
+      if (t.startsWith('BOOT_REASON=') && t.slice(12).trim()) rawBootReason = t.slice(12).trim();
+      else if (t.startsWith('BOOT_COUNT=')) rawBootCount = t.slice(11).trim();
+    }
+    const stability = parseStabilityDiagnostics({
+      rawBootReason,
+      rawBootCount,
+      rawDropbox,
+    });
+
+    // Parse USB speed (UDC + Linux host fallback) & moisture status
+    const udcMatch = rawUsbSpeedAndMoisture.match(/UDC_START([\s\S]*?)USB_START/);
+    const usbDumpMatch = rawUsbSpeedAndMoisture.match(/USB_START([\s\S]*?)WATERLOG_START/);
+    const waterLogMatch = rawUsbSpeedAndMoisture.match(/WATERLOG_START([\s\S]*)$/);
+    const udcSpeed = parseUdcSpeed(udcMatch ? udcMatch[1] : '');
+    const hostUsb = detectHostUsbSpeed(adbSerial);
+    const usbConnectionSpeed: UsbConnectionSpeed =
+      hostUsb.speed !== 'unknown' ? hostUsb.speed : udcSpeed.speed;
+    const usbSpeedRaw = hostUsb.speed !== 'unknown' ? hostUsb.rawSpeed : udcSpeed.rawSpeed;
+    const usbSpeedSource =
+      hostUsb.speed !== 'unknown'
+        ? hostUsb.source
+        : udcSpeed.speed !== 'unknown'
+        ? 'Cihaz UDC'
+        : null;
+    const moisture = parseUsbMoistureStatus(
+      usbDumpMatch ? usbDumpMatch[1] : '',
+      waterLogMatch ? waterLogMatch[1] : ''
+    );
+
+    // Samsung FOTA official software verification (5s max timeout, cached, never blocks offline)
+    const pdaVersion =
+      (props['ro.build.PDA'] || props['ro.build.version.incremental'] || '').trim() || null;
+    const binaryBitObj = extractBootloaderBinaryBit(pdaVersion);
+    const fotaResult = isSamsungDevice
+      ? await Promise.race([
+          checkSamsungFotaVersion({
+            modelCode,
+            cscCode: originInfo.cscCode,
+            devicePda: pdaVersion,
+            timeoutMs: 5000,
+          }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800)),
+        ])
+      : null;
+
     const accounts = parseSyncAccounts(rawAccounts);
     const wifiTest = wifiTestBySerial.get(adbSerial) ?? null;
     const connectivity = buildConnectivity({
@@ -1522,6 +1767,12 @@ async function pollConnectedSamsungDeviceInternal(
       batteryLevel: batParsed.level,
       usbPowered: /USB powered:\s*true/i.test(rawBattery),
       currentMa,
+      supportsUsb3Expected: modelSpec?.supportsUsb3,
+      usbConnectionSpeed,
+      usbSpeedRaw,
+      usbSpeedSource,
+      usbMoistureDetected: moisture.contaminantDetected,
+      usbMoistureLogCount: moisture.recentWaterLogCount,
     });
 
     const storage = parseDfDataOutput(rawDf);
@@ -1551,12 +1802,22 @@ async function pollConnectedSamsungDeviceInternal(
         imei2,
         basebandVersion,
         imeiCertStatus,
+        rfCalDateRaw: rfCal1?.raw8 ?? null,
+        rfCalDateLabel: rfCal1?.label ?? null,
+        rfCalDate2Raw: rfCal2?.raw8 ?? null,
       },
       software: {
         androidVersion,
         oneUiVersion,
         buildNumber,
         securityPatchDate,
+        pdaVersion,
+        binaryBit: fotaResult?.binaryBit ?? binaryBitObj?.char ?? null,
+        fotaStatus: fotaResult?.fotaStatus ?? 'offline_or_unavailable',
+        fotaLatestPda: fotaResult?.fotaLatestPda ?? null,
+        fotaSummary: fotaResult?.fotaSummary ?? null,
+        updateCadence: modelSpec?.updateSupport?.cadence ?? 'unknown',
+        updateSupportLabel: modelSpec?.updateSupport?.label ?? null,
       },
       security: {
         knoxTripped,
@@ -1585,6 +1846,16 @@ async function pollConnectedSamsungDeviceInternal(
         isCharging: batParsed.isCharging,
         chargingSource: batParsed.chargingSource,
         calibrationDateLabel: batParsed.calibrationDateLabel,
+        calibrationDateRaw: batParsed.calibrationDateRaw,
+        firstUseDateRaw: batParsed.firstUseDateRaw,
+        firstUseDateLabel: batParsed.firstUseDateLabel,
+        manufactureDateRaw: batParsed.manufactureDateRaw,
+        manufactureDateLabel: batParsed.manufactureDateLabel,
+        llbCurrentRaw: batParsed.llbCurrentRaw,
+        llbDiffWeeks: batParsed.llbDiffWeeks,
+        maxTempHistoryCelsius: batParsed.maxTempHistoryCelsius,
+        batteryTypeCode: fallback.batteryTypeCode,
+        ratedCycles: modelSpec?.ratedCycles ?? null,
         fakeBatteryFlag: batParsed.fakeBatteryFlag,
         voltageMv: batParsed.voltageMv,
         currentMa,
@@ -1596,6 +1867,7 @@ async function pollConnectedSamsungDeviceInternal(
       displayHardware,
       connectivity,
       accounts,
+      stability,
     });
 
     // Wi-Fi antenna test needs ~10 s and briefly toggles Wi-Fi: run it once per phone in background

@@ -42,6 +42,10 @@ export interface DeviceIdentity {
   imei2?: string | null;
   basebandVersion?: string | null;
   imeiCertStatus?: string | null;
+  /** Motherboard factory RF calibration date (getprop ril.rfcal_date / *#12580*369# equivalent) */
+  rfCalDateRaw?: string | null;
+  rfCalDateLabel?: string | null;
+  rfCalDate2Raw?: string | null;
 }
 
 export interface DeviceSecurity {
@@ -131,6 +135,19 @@ export interface DeviceBattery {
   isCharging: boolean;
   chargingSource: string;
   calibrationDateLabel?: string | null;
+  calibrationDateRaw?: string | null;
+  firstUseDateRaw?: string | null;
+  firstUseDateLabel?: string | null;
+  manufactureDateRaw?: string | null;
+  manufactureDateLabel?: string | null;
+  llbCurrentRaw?: string | null;
+  llbDiffWeeks?: number | null;
+  /** Highest historical battery temperature recorded by Samsung driver (mSavedBatteryMaxTemp / 10) */
+  maxTempHistoryCelsius?: number | null;
+  /** Cell vendor/type from /sys/class/power_supply/battery/batt_type */
+  batteryTypeCode?: string | null;
+  /** Model generation rated charge cycle threshold (e.g. 500 for S23 and older, 2000 for S25/Fold7+) */
+  ratedCycles?: number | null;
   fakeBatteryFlag?: boolean | null;
   voltageMv?: number | null;
   currentMa?: number | null;
@@ -148,11 +165,41 @@ export interface DeviceStorage {
   readFailed?: boolean;
 }
 
+export type FotaVerificationStatus =
+  | 'up_to_date'
+  | 'official_outdated'
+  | 'higher_binary_downgrade_locked'
+  | 'unofficial_or_csc_mismatch'
+  | 'offline_or_unavailable';
+
+export type SecurityUpdateCadence = 'monthly' | 'quarterly' | 'eol' | 'unknown';
+
 export interface DeviceSoftware {
   androidVersion: string;
   oneUiVersion: string;
   buildNumber: string;
   securityPatchDate: string;
+  pdaVersion?: string | null;
+  binaryBit?: string | null;
+  fotaStatus?: FotaVerificationStatus;
+  fotaLatestPda?: string | null;
+  fotaSummary?: string | null;
+  updateCadence?: SecurityUpdateCadence;
+  updateSupportLabel?: string | null;
+}
+
+export interface DeviceStability {
+  bootReason: string | null;
+  /** Boot counter since the last factory reset (NOT lifetime boot count) */
+  bootCount: number | null;
+  kernelPanicInBootReason: boolean;
+  dropboxLastKmsgCount: number;
+  dropboxRecent7dCrashCount: number;
+  dropboxTombstoneCount: number;
+  dropboxRestartCount: number;
+  dropboxWatchdogCount: number;
+  dropboxReadOk: boolean;
+  recentCrashSamples: string[];
 }
 
 export type ScreenOriginalityVerdict = 'original_likely' | 'suspicious' | 'basic_verified';
@@ -209,6 +256,13 @@ export interface DeviceConnectivity {
   /** null = could not be judged (battery full, current unreadable, not on USB power) */
   chargingPortOk: boolean | null;
   chargingCurrentMa: number | null;
+  /** True when the phone model supports USB 3.2 SuperSpeed hardware */
+  supportsUsb3Expected?: boolean;
+  usbConnectionSpeed?: 'usb3' | 'usb2' | 'unknown';
+  usbSpeedRaw?: string | null;
+  usbSpeedSource?: string | null;
+  usbMoistureDetected?: boolean;
+  usbMoistureLogCount?: number;
 }
 
 export interface DeviceInspectionReport {
@@ -228,6 +282,7 @@ export interface DeviceInspectionReport {
   displayHardware: DeviceDisplayHardware;
   connectivity?: DeviceConnectivity;
   accounts?: DeviceAccounts | null;
+  stability?: DeviceStability | null;
   findings: SmartRiskFinding[];
 }
 

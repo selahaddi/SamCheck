@@ -1,4 +1,9 @@
-import { OriginClassification } from './types';
+import { OriginClassification, SecurityUpdateCadence } from './types';
+
+export interface ModelUpdateSupportInfo {
+  cadence: SecurityUpdateCadence;
+  label: string;
+}
 
 export interface SamsungModelSpec {
   name: string;
@@ -6,6 +11,12 @@ export interface SamsungModelSpec {
   maxHz: number;
   underDisplayFp: boolean;
   maxWidthPx?: number;
+  /** Generational battery cycle rating (~500 for S23 & older, 1000 for 2024, 2000 for S25/Fold7+ EU label) */
+  ratedCycles?: number;
+  /** True for USB 3.2 SuperSpeed hardware models (S/Note/Z Fold); false for USB 2.0 models (A/M/Z Flip) */
+  supportsUsb3?: boolean;
+  /** 2026 Samsung Mobile Security update scope (workScope.smsb) */
+  updateSupport?: ModelUpdateSupportInfo;
 }
 
 /**
@@ -203,10 +214,166 @@ const TURKISH_MONTHS = [
   'Aralık',
 ];
 
+/**
+ * 2026 Samsung Mobile Security update scope (security.samsungmobile.com/workScope.smsb)
+ * + generational battery cycle rating (S23 & older: 500, 2024: 1000, S25/Fold7/A56+: 2000)
+ * + USB 3.2 SuperSpeed hardware support (Galaxy S, Note, Z Fold = true; A, M, Z Flip = false).
+ */
+const RATED_2000_PREFIXES = new Set([
+  'SM-S948', 'SM-S946', 'SM-S941', // S26 series
+  'SM-S938', 'SM-S937', 'SM-S936', 'SM-S931', 'SM-S731', // S25 series
+  'SM-F966', 'SM-F761', 'SM-F751', // Z Fold7 / Flip7
+  'SM-A566', 'SM-A366', 'SM-A266', 'SM-A165', 'SM-A166', // 2025-2026 A series
+]);
+
+const RATED_1000_PREFIXES = new Set([
+  'SM-S928', 'SM-S926', 'SM-S921', 'SM-S721', // S24 series
+  'SM-F956', 'SM-F741', // Z Fold6 / Flip6
+  'SM-A556', 'SM-A356', 'SM-A256', 'SM-A155', 'SM-A156', 'SM-M556', 'SM-M356', 'SM-M156',
+]);
+
+const USB3_CAPABLE_PREFIXES = new Set([
+  // Galaxy S26 - S8 (except S10 Lite which is USB 2.0)
+  'SM-S948', 'SM-S946', 'SM-S941',
+  'SM-S938', 'SM-S937', 'SM-S936', 'SM-S931', 'SM-S731',
+  'SM-S928', 'SM-S926', 'SM-S921', 'SM-S721',
+  'SM-S918', 'SM-S916', 'SM-S911', 'SM-S711',
+  'SM-S908', 'SM-S906', 'SM-S901',
+  'SM-G998', 'SM-G996', 'SM-G991', 'SM-G990',
+  'SM-G988', 'SM-G986', 'SM-G985', 'SM-G981', 'SM-G980', 'SM-G780', 'SM-G781',
+  'SM-G975', 'SM-G973', 'SM-G970',
+  'SM-G965', 'SM-G960', 'SM-G955', 'SM-G950',
+  // Galaxy Note (except Note10 Lite which is USB 2.0)
+  'SM-N986', 'SM-N985', 'SM-N981', 'SM-N980',
+  'SM-N975', 'SM-N970', 'SM-N960', 'SM-N950',
+  // Galaxy Z Fold (Flip series uses USB 2.0 on Flip3-5; Flip6/7 remain USB 3.2 on Flip6/7? Keep Fold3-7 strict USB 3.2)
+  'SM-F966', 'SM-F956', 'SM-F946', 'SM-F936', 'SM-F926',
+]);
+
+const UPDATE_SUPPORT_2026: Record<string, ModelUpdateSupportInfo> = {
+  // Monthly (7 years: S24-S26, Fold6-7, Flip6-7, A56/A36/A26/A16 6 years)
+  'SM-S948': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2033’e kadar)' },
+  'SM-S946': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2033’e kadar)' },
+  'SM-S941': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2033’e kadar)' },
+  'SM-S938': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2032’ye kadar)' },
+  'SM-S937': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2032’ye kadar)' },
+  'SM-S936': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2032’ye kadar)' },
+  'SM-S931': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2032’ye kadar)' },
+  'SM-S731': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2032’ye kadar)' },
+  'SM-S928': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2031’e kadar)' },
+  'SM-S926': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2031’e kadar)' },
+  'SM-S921': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2031’e kadar)' },
+  'SM-S721': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2031’e kadar)' },
+  'SM-S918': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-S916': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-S911': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-S711': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-F966': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2032’ye kadar)' },
+  'SM-F761': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2032’ye kadar)' },
+  'SM-F751': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2032’ye kadar)' },
+  'SM-F956': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2031’e kadar)' },
+  'SM-F741': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2031’e kadar)' },
+  'SM-F946': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-F731': { cadence: 'monthly', label: 'Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-A566': { cadence: 'monthly', label: 'Aylık / Kurumsal Güncelleme (2031’e kadar)' },
+  'SM-A556': { cadence: 'monthly', label: 'Aylık / Kurumsal Güncelleme (2029’a kadar)' },
+  'SM-A546': { cadence: 'monthly', label: 'Aylık / Kurumsal Güncelleme (2028’e kadar)' },
+  // Quarterly (2026 workScope.smsb)
+  'SM-S908': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-S906': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-S901': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-G990': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (S21 FE — 2027’ye kadar)' },
+  'SM-F936': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-F721': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-A366': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2031’e kadar)' },
+  'SM-A266': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2031’e kadar)' },
+  'SM-A165': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2030’a kadar)' },
+  'SM-A166': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2030’a kadar)' },
+  'SM-A065': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-A057': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-A055': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-A356': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2029’a kadar)' },
+  'SM-A256': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-A155': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-A156': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-A346': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-A245': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-A145': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-A146': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-A536': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-A336': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-A736': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-M556': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2029’a kadar)' },
+  'SM-M356': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2029’a kadar)' },
+  'SM-M346': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2028’e kadar)' },
+  'SM-M156': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2029’a kadar)' },
+  'SM-M146': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi (2027’ye kadar)' },
+  'SM-M536': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi' },
+  'SM-M336': { cadence: 'quarterly', label: '3 Aylık Güvenlik Güncellemesi' },
+  // EOL (S21 series ended Feb 2026; older S/Note/Fold1-3/A52 and earlier ended)
+  'SM-G998': { cadence: 'eol', label: 'Güvenlik Desteği Sona Erdi (Şubat 2026)' },
+  'SM-G996': { cadence: 'eol', label: 'Güvenlik Desteği Sona Erdi (Şubat 2026)' },
+  'SM-G991': { cadence: 'eol', label: 'Güvenlik Desteği Sona Erdi (Şubat 2026)' },
+};
+
 export function lookupModelSpec(modelCode: string): SamsungModelSpec | null {
   const normalized = modelCode.trim().toUpperCase().split('/')[0];
   const prefix7 = normalized.slice(0, 7);
-  return SAMSUNG_MODEL_SPECS[prefix7] || null;
+  const base = SAMSUNG_MODEL_SPECS[prefix7];
+  if (!base) return null;
+  const ratedCycles = RATED_2000_PREFIXES.has(prefix7)
+    ? 2000
+    : RATED_1000_PREFIXES.has(prefix7)
+    ? 1000
+    : 500;
+  const supportsUsb3 = USB3_CAPABLE_PREFIXES.has(prefix7);
+  const updateSupport: ModelUpdateSupportInfo = UPDATE_SUPPORT_2026[prefix7] ?? {
+    cadence: 'eol',
+    label: 'Güvenlik Güncellemesi Desteği Sona Erdi',
+  };
+  return {
+    ...base,
+    ratedCycles,
+    supportsUsb3,
+    updateSupport,
+  };
+}
+
+export function parseFlexibleSamsungDate(raw: string | null | undefined): {
+  utcMs: number;
+  raw8: string;
+  label: string;
+} | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /^none$/i.test(trimmed) || /^0+$/.test(trimmed)) return null;
+  let y = 0;
+  let m = 0;
+  let d = 0;
+  const sepMatch = trimmed.match(/^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})$/);
+  if (sepMatch) {
+    y = parseInt(sepMatch[1], 10);
+    m = parseInt(sepMatch[2], 10);
+    d = parseInt(sepMatch[3], 10);
+  } else {
+    const digits = trimmed.replace(/[^0-9]/g, '');
+    if (digits.length < 8) return null;
+    y = parseInt(digits.slice(0, 4), 10);
+    m = parseInt(digits.slice(4, 6), 10);
+    d = parseInt(digits.slice(6, 8), 10);
+  }
+  if (y < 2012 || y > 2035 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const utcMs = Date.UTC(y, m - 1, d);
+  const dt = new Date(utcMs);
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return null;
+  }
+  const raw8 = `${String(y).padStart(4, '0')}${String(m).padStart(2, '0')}${String(d).padStart(2, '0')}`;
+  return {
+    utcMs,
+    raw8,
+    label: `${d} ${TURKISH_MONTHS[m - 1]} ${y}`,
+  };
 }
 
 export function resolveMarketingName(
