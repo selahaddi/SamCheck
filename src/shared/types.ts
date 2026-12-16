@@ -301,6 +301,8 @@ export interface DeviceConnectivity {
   simState: string | null;
   simInserted: boolean | null;
   simLocked: boolean;
+  /** True specifically when SIM_STATE_NETWORK_LOCKED (carrier lock) is detected */
+  simNetworkLocked?: boolean;
   voiceServiceState: string | null;
   dataServiceState: string | null;
   /** 0 (none) – 4 (full bars) */
@@ -510,6 +512,48 @@ export interface CompanionApkTelemetry {
   userCaCertSubjects?: string[];
   wirelessGhostTouchVerified?: boolean | null;
   wirelessGhostTouchEvents?: number;
+
+  // v3.6.0 / Faz 3 APK deep hardware probes
+  oledCurrentMeasured?: boolean;
+  oledBlackCurrentMa?: number;
+  oledWhiteCurrentMa?: number;
+  oledDeltaCurrentMa?: number;
+  choreographerPeakHz?: number;
+  displayRefreshSettingHz?: number;
+  physicalCameraTotalCount?: number;
+  physicalCameraOpenedCount?: number;
+  physicalCameraAfSupportedCount?: number;
+  physicalCameraAfPassedCount?: number;
+  physicalCameraReport?: string;
+  physicalCameraFailedIds?: string;
+  frontCameraCount?: number;
+  speakerThdPercent?: number;
+  stereoLeftDb?: number;
+  stereoRightDb?: number;
+  stereoBalanceDiffDb?: number;
+  builtinMicTotalCount?: number;
+  builtinMicPassedCount?: number;
+  builtinMicSummary?: string;
+  gnssPermissionGranted?: boolean;
+  gnssVisibleSatellites?: number;
+  gnssUsedSatellites?: number;
+  gnssMaxCn0DbHz?: number;
+  gnssAvgCn0DbHz?: number;
+  nfcTagDetected?: boolean;
+  nfcTagUidHex?: string;
+  hasMagnetometer?: boolean;
+  magneticFieldUt?: number;
+  magnetometerPassed?: boolean;
+  hasHingeSensor?: boolean;
+  hingeAngleDeg?: number;
+  hingeMinAngleDeg?: number;
+  hingeMaxAngleDeg?: number;
+  displayCount?: number;
+  wirelessChargingDetected?: boolean;
+  storageRand4kIops?: number;
+  storageRand4kMbps?: number;
+  simStateCode?: number;
+  simNetworkLocked?: boolean;
 
   updatedAtIso: string;
 }

@@ -568,6 +568,61 @@ const TechnicalDetails: React.FC<{ tele: CompanionApkTelemetry }> = ({ tele }) =
     ...(typeof tele.userCaCertCount === 'number'
       ? [['Kullanıcı CA Sertifikası', tele.userCaCertCount > 0 ? `${tele.userCaCertCount} adet kurulu!` : 'Yok (Temiz)'] as [string, string]]
       : []),
+    ...(tele.oledCurrentMeasured
+      ? [
+          [
+            'OLED Akım Farkı (Pilde)',
+            `Siyah ${tele.oledBlackCurrentMa ?? 0} mA → Beyaz ${tele.oledWhiteCurrentMa ?? 0} mA (Δ+${tele.oledDeltaCurrentMa ?? 0} mA)`,
+          ] as [string, string],
+        ]
+      : []),
+    ...((tele.physicalCameraTotalCount ?? 0) > 0
+      ? [
+          [
+            'Fiziksel Kamera Lensleri',
+            `${tele.physicalCameraOpenedCount ?? 0}/${tele.physicalCameraTotalCount} kare • AF: ${tele.physicalCameraAfPassedCount ?? 0}/${tele.physicalCameraAfSupportedCount ?? 0}${tele.physicalCameraReport ? ` • ${tele.physicalCameraReport}` : ''}`,
+          ] as [string, string],
+        ]
+      : []),
+    ...(typeof tele.speakerThdPercent === 'number' && tele.speakerThdPercent >= 0
+      ? [
+          [
+            'Hoparlör THD / Stereo / Mikrofon',
+            `THD %${tele.speakerThdPercent.toFixed(1)}${
+              typeof tele.stereoBalanceDiffDb === 'number' && tele.stereoBalanceDiffDb >= 0
+                ? ` • Stereo fark ${tele.stereoBalanceDiffDb.toFixed(1)} dB`
+                : ''
+            }${
+              (tele.builtinMicTotalCount ?? 0) > 0
+                ? ` • Mikrofonlar ${tele.builtinMicPassedCount ?? 0}/${tele.builtinMicTotalCount}`
+                : ''
+            }`,
+          ] as [string, string],
+        ]
+      : []),
+    ...(tele.gnssPermissionGranted || tele.nfcTagDetected || tele.hasMagnetometer || tele.hasHingeSensor || tele.wirelessChargingDetected || (tele.storageRand4kIops ?? 0) > 0
+      ? [
+          [
+            'GPS / NFC / Pusula / Qi / 4KB',
+            [
+              tele.gnssPermissionGranted
+                ? `GPS: ${tele.gnssVisibleSatellites ?? 0} uydu (${tele.gnssMaxCn0DbHz ?? 0} dB-Hz)`
+                : null,
+              tele.nfcTagDetected ? `NFC Kart: OK (${tele.nfcTagUidHex || 'UID'})` : null,
+              tele.hasMagnetometer && typeof tele.magneticFieldUt === 'number'
+                ? `Pusula: ${tele.magneticFieldUt} µT`
+                : null,
+              tele.hasHingeSensor && typeof tele.hingeAngleDeg === 'number'
+                ? `Menteşe: ${tele.hingeAngleDeg}° (${tele.displayCount ?? 1} ekran)`
+                : null,
+              tele.wirelessChargingDetected ? 'Qi Kablosuz Şarj: Algılandı ✓' : null,
+              (tele.storageRand4kIops ?? 0) > 0 ? `UFS 4KB: ${tele.storageRand4kIops} IOPS` : null,
+            ]
+              .filter(Boolean)
+              .join(' • '),
+          ] as [string, string],
+        ]
+      : []),
     ['RAM', tele.totalRamMb ? `${(tele.totalRamMb / 1024).toFixed(1)} GB • ${tele.ramBandwidthMbps ?? '-'} MB/s` : '-'],
     ['Depolama hızı', `${tele.storageWriteMbps ?? '-'} MB/s yazma • ${tele.storageReadMbps ?? '-'} MB/s okuma`],
     [

@@ -66,7 +66,7 @@ const execFileAsync = promisify(execFile);
 
 export const COMPANION_PACKAGE = 'com.samcheck.companion';
 export const COMPANION_ACTIVITY = 'com.samcheck.companion/.MainActivity';
-export const COMPANION_REQUIRED_VERSION = 13;
+export const COMPANION_REQUIRED_VERSION = 14;
 const TELEMETRY_DEVICE_PATH =
   '/sdcard/Android/data/com.samcheck.companion/files/samcheck_telemetry.json';
 
@@ -1059,6 +1059,7 @@ export function buildConnectivity(params: {
     ? simStates.some((x) => x === 'LOADED' || x === 'READY' || x.includes('PIN') || x.includes('PUK') || x === 'NETWORK_LOCKED')
     : null;
   const simLocked = simStates.some((x) => x.includes('PIN') || x.includes('PUK') || x === 'NETWORK_LOCKED');
+  const simNetworkLocked = simStates.some((x) => x === 'NETWORK_LOCKED');
 
   const voiceMatch = rawTelephony.match(/mVoiceRegState=\d+\((\w+)\)/);
   const dataMatch = rawTelephony.match(/mDataRegState=\d+\((\w+)\)/);
@@ -1079,6 +1080,7 @@ export function buildConnectivity(params: {
     simState: simStates.join(', ') || null,
     simInserted,
     simLocked,
+    simNetworkLocked,
     voiceServiceState: voiceMatch ? voiceMatch[1] : null,
     dataServiceState: dataMatch ? dataMatch[1] : null,
     signalLevel: levelMatch ? parseInt(levelMatch[1], 10) : null,
@@ -1316,7 +1318,7 @@ async function ensureCompanionInstalledAndTunnelled(serial: string): Promise<voi
       '-s',
       serial,
       'shell',
-      `pm grant ${COMPANION_PACKAGE} android.permission.RECORD_AUDIO 2>/dev/null; pm grant ${COMPANION_PACKAGE} android.permission.CAMERA 2>/dev/null || true`,
+      `pm grant ${COMPANION_PACKAGE} android.permission.RECORD_AUDIO 2>/dev/null; pm grant ${COMPANION_PACKAGE} android.permission.CAMERA 2>/dev/null; pm grant ${COMPANION_PACKAGE} android.permission.ACCESS_FINE_LOCATION 2>/dev/null; pm grant ${COMPANION_PACKAGE} android.permission.ACCESS_COARSE_LOCATION 2>/dev/null; pm grant ${COMPANION_PACKAGE} android.permission.READ_PHONE_STATE 2>/dev/null || true`,
     ]).catch(() => {});
     cachedCompanionInstalled = true;
   }

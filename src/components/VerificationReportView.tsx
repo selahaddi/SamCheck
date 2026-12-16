@@ -740,6 +740,81 @@ export const VerificationReportView: React.FC<VerificationReportViewProps> = ({
         ? 'Uyarı Var'
         : 'Stres Geçti',
     },
+    ...(apkTelemetry &&
+    (apkTelemetry.oledCurrentMeasured ||
+      (apkTelemetry.physicalCameraTotalCount ?? 0) > 0 ||
+      (typeof apkTelemetry.speakerThdPercent === 'number' && apkTelemetry.speakerThdPercent >= 0) ||
+      apkTelemetry.gnssPermissionGranted ||
+      apkTelemetry.nfcTagDetected ||
+      apkTelemetry.hasMagnetometer ||
+      apkTelemetry.hasHingeSensor ||
+      apkTelemetry.wirelessChargingDetected ||
+      apkTelemetry.simNetworkLocked)
+      ? [
+          {
+            id: 'faz3-deep-probes',
+            component: 'Derin Donanım Ölçümleri (OLED Akım, Lensler, THD, GPS/NFC/Pusula)',
+            expected: 'OLED Farkı • Tüm Lensler & AF • THD <%5 • Operatör Kilitsiz',
+            actual: [
+              apkTelemetry.oledCurrentMeasured
+                ? `OLED Δ+${apkTelemetry.oledDeltaCurrentMa ?? 0} mA`
+                : null,
+              (apkTelemetry.physicalCameraTotalCount ?? 0) > 0
+                ? `Lens: ${apkTelemetry.physicalCameraOpenedCount ?? 0}/${apkTelemetry.physicalCameraTotalCount}`
+                : null,
+              typeof apkTelemetry.speakerThdPercent === 'number' && apkTelemetry.speakerThdPercent >= 0
+                ? `THD: %${apkTelemetry.speakerThdPercent.toFixed(1)}`
+                : null,
+              typeof apkTelemetry.stereoBalanceDiffDb === 'number' && apkTelemetry.stereoBalanceDiffDb >= 0
+                ? `Stereo Δ${apkTelemetry.stereoBalanceDiffDb.toFixed(1)} dB`
+                : null,
+              apkTelemetry.gnssPermissionGranted
+                ? `GPS: ${apkTelemetry.gnssVisibleSatellites ?? 0} uydu`
+                : null,
+              apkTelemetry.nfcTagDetected ? 'NFC Kart ✓' : null,
+              apkTelemetry.hasMagnetometer && typeof apkTelemetry.magneticFieldUt === 'number'
+                ? `Pusula: ${apkTelemetry.magneticFieldUt} µT`
+                : null,
+              apkTelemetry.hasHingeSensor && typeof apkTelemetry.hingeAngleDeg === 'number'
+                ? `Menteşe: ${apkTelemetry.hingeAngleDeg}°`
+                : null,
+              apkTelemetry.wirelessChargingDetected ? 'Qi ✓' : null,
+              (apkTelemetry.storageRand4kIops ?? 0) > 0
+                ? `4KB: ${apkTelemetry.storageRand4kIops} IOPS`
+                : null,
+              apkTelemetry.simNetworkLocked ? 'SIM OPERATÖR KİLİTLİ!' : null,
+            ]
+              .filter(Boolean)
+              .join(' • '),
+            status: (apkTelemetry.simNetworkLocked ||
+            report.findings.some((f) => f.id === 'sim-network-locked')
+              ? 'changed'
+              : report.findings.some(
+                  (f) =>
+                    f.id === 'oled-current-lcd-suspect' ||
+                    f.id === 'physical-camera-lens-failed' ||
+                    f.id === 'camera-autofocus-no-response' ||
+                    f.id === 'speaker-thd-distortion' ||
+                    f.id === 'stereo-balance-imbalance' ||
+                    f.id === 'multi-mic-weak-channel' ||
+                    f.id === 'magnetometer-abnormal' ||
+                    f.id === 'storage-ufs-4k-slow'
+                )
+              ? 'attention'
+              : 'normal') as RowStatus,
+            statusLabel: apkTelemetry.simNetworkLocked
+              ? 'SIM Kilitli!'
+              : report.findings.some(
+                  (f) =>
+                    f.id === 'oled-current-lcd-suspect' ||
+                    f.id === 'speaker-thd-distortion' ||
+                    f.id === 'physical-camera-lens-failed'
+                )
+              ? 'Uyarı Var'
+              : 'Doğrulandı',
+          },
+        ]
+      : []),
   ];
 
   const normalCount = rows.filter((r) => r.status === 'normal').length;

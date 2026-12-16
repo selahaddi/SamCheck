@@ -503,8 +503,49 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
                       Kısma: %{apkTelemetry.cpuThrottlePercent ?? 0} • Voltaj Δ
                       {apkTelemetry.stressVoltSagMv ?? 0} mV • UFS{' '}
                       {apkTelemetry.storageWriteMbps ?? '-'}/{apkTelemetry.storageReadMbps ?? '-'}{' '}
-                      MB/s • Kamera:{apkTelemetry.cameraLiveOpenPassed ? 'OK' : 'HATA'} • Akustik:
-                      {apkTelemetry.acousticLoopbackPassed ? 'OK' : 'Uyarı'}
+                      MB/s
+                      {(apkTelemetry.storageRand4kIops ?? 0) > 0
+                        ? ` (4KB: ${apkTelemetry.storageRand4kIops} IOPS)`
+                        : ''}{' '}
+                      • Kamera:{apkTelemetry.cameraLiveOpenPassed ? 'OK' : 'HATA'}
+                      {(apkTelemetry.physicalCameraTotalCount ?? 0) > 0
+                        ? ` (${apkTelemetry.physicalCameraOpenedCount ?? 0}/${apkTelemetry.physicalCameraTotalCount} lens)`
+                        : ''}{' '}
+                      • Akustik:{apkTelemetry.acousticLoopbackPassed ? 'OK' : 'Uyarı'}
+                      {typeof apkTelemetry.speakerThdPercent === 'number' &&
+                      apkTelemetry.speakerThdPercent >= 0
+                        ? ` (THD %${apkTelemetry.speakerThdPercent.toFixed(1)})`
+                        : ''}
+                    </dd>
+                  </div>
+                )}
+                {(apkTelemetry.oledCurrentMeasured ||
+                  apkTelemetry.gnssPermissionGranted ||
+                  apkTelemetry.nfcTagDetected ||
+                  apkTelemetry.hasMagnetometer ||
+                  apkTelemetry.hasHingeSensor ||
+                  apkTelemetry.wirelessChargingDetected) && (
+                  <div>
+                    <dt>Derin Ölçümler (OLED / GPS / NFC / Pusula)</dt>
+                    <dd>
+                      {[
+                        apkTelemetry.oledCurrentMeasured
+                          ? `OLED Δ+${apkTelemetry.oledDeltaCurrentMa ?? 0} mA`
+                          : null,
+                        apkTelemetry.gnssPermissionGranted
+                          ? `GPS: ${apkTelemetry.gnssVisibleSatellites ?? 0} uydu`
+                          : null,
+                        apkTelemetry.nfcTagDetected ? 'NFC Kart ✓' : null,
+                        apkTelemetry.hasMagnetometer && typeof apkTelemetry.magneticFieldUt === 'number'
+                          ? `Pusula: ${apkTelemetry.magneticFieldUt} µT`
+                          : null,
+                        apkTelemetry.hasHingeSensor && typeof apkTelemetry.hingeAngleDeg === 'number'
+                          ? `Menteşe: ${apkTelemetry.hingeAngleDeg}° (${apkTelemetry.displayCount ?? 1} ekran)`
+                          : null,
+                        apkTelemetry.wirelessChargingDetected ? 'Qi Şarj ✓' : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' • ')}
                     </dd>
                   </div>
                 )}

@@ -3,12 +3,14 @@ package com.samcheck.companion;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.bluetooth.BluetoothAdapter;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ImageFormat;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -18,22 +20,38 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.hardware.biometrics.BiometricManager;
+import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
+import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.OutputConfiguration;
+import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.hardware.display.DisplayManager;
 import android.hardware.fingerprint.FingerprintManager;
+import android.location.GnssStatus;
+import android.location.LocationManager;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
+import android.media.Image;
+import android.media.ImageReader;
 import android.media.MediaDrm;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.nfc.NfcAdapter;
+import android.nfc.Tag;
+import android.provider.Settings;
+import android.telephony.TelephonyManager;
 import android.opengl.EGL14;
 import android.opengl.EGLConfig;
 import android.opengl.EGLContext;
@@ -80,6 +98,10 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -170,6 +192,71 @@ public class MainActivity extends Activity implements SensorEventListener {
     private final List<String> userCaCertSubjects = new ArrayList<>();
     private volatile Boolean wirelessGhostTouchVerified = null;
     private volatile int wirelessGhostTouchEvents = 0;
+
+    // v3.6.0 (Faz 3) Deep Hardware Probes: OLED Current, Physical Cameras + AF, Audio THD/Stereo/Multi-Mic, GNSS/NFC/Compass/Fold/Qi/4K/SIM
+    private volatile boolean oledCurrentMeasured = false;
+    private volatile int oledBlackCurrentMa = 0;
+    private volatile int oledWhiteCurrentMa = 0;
+    private volatile int oledDeltaCurrentMa = 0;
+    private volatile int choreographerPeakHz = 0;
+    private volatile float displayRefreshSettingHz = 0f;
+
+    private volatile int physicalCameraTotalCount = 0;
+    private volatile int physicalCameraOpenedCount = 0;
+    private volatile int physicalCameraAfSupportedCount = 0;
+    private volatile int physicalCameraAfPassedCount = 0;
+    private volatile String physicalCameraReport = "";
+    private volatile String physicalCameraFailedIds = "";
+    private int frontCameraCount = 0;
+
+    private volatile double speakerThdPercent = -1.0;
+    private volatile double stereoLeftDb = 0.0;
+    private volatile double stereoRightDb = 0.0;
+    private volatile double stereoBalanceDiffDb = -1.0;
+    private volatile int builtinMicTotalCount = 0;
+    private volatile int builtinMicPassedCount = 0;
+    private volatile String builtinMicSummary = "";
+
+    private volatile int gnssVisibleSatellites = 0;
+    private volatile int gnssUsedSatellites = 0;
+    private volatile float gnssMaxCn0DbHz = 0f;
+    private volatile float gnssAvgCn0DbHz = 0f;
+    private volatile boolean gnssPermissionGranted = false;
+    private LocationManager locationManager;
+    private GnssStatus.Callback gnssCallback;
+
+    private volatile boolean nfcTagDetected = false;
+    private volatile String nfcTagUidHex = "";
+
+    private boolean hasMagnetometer = false;
+    private volatile float magneticFieldUt = -1f;
+    private volatile boolean magnetometerPassed = false;
+
+    private boolean hasHingeSensor = false;
+    private volatile float hingeAngleDeg = -1f;
+    private volatile float hingeMinAngleDeg = 999f;
+    private volatile float hingeMaxAngleDeg = -1f;
+    private int displayCount = 1;
+
+    private volatile boolean wirelessChargingDetected = false;
+    private volatile double storageRand4kIops = 0.0;
+    private volatile double storageRand4kMbps = 0.0;
+
+    private int simStateCode = 0;
+    private boolean simNetworkLocked = false;
+
+    private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            int plug = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+            if ((plug & BatteryManager.BATTERY_PLUGGED_WIRELESS) != 0 && !wirelessChargingDetected) {
+                wirelessChargingDetected = true;
+                scheduleTelemetrySync(true);
+            }
+        }
+    };
+    private boolean batteryReceiverRegistered = false;
 
     // v3.0 Automatic Full Stress & Self-Test Diagnostics
     private volatile boolean autoStressRunning = false;
@@ -321,10 +408,16 @@ public class MainActivity extends Activity implements SensorEventListener {
             long diff = frameTimeNanos - lastFpsNs;
             if (diff >= 1_000_000_000L) {
                 liveChoreographerHz = Math.round((frameCounter * 1_000_000_000f) / diff);
+                if (liveChoreographerHz > choreographerPeakHz) {
+                    choreographerPeakHz = liveChoreographerHz;
+                }
                 frameCounter = 0;
                 lastFpsNs = frameTimeNanos;
                 refreshDashboardLabels();
                 scheduleTelemetrySync(false);
+            }
+            if (rootContainer != null) {
+                rootContainer.postInvalidateOnAnimation();
             }
             Choreographer.getInstance().postFrameCallback(this);
         }
@@ -506,6 +599,25 @@ public class MainActivity extends Activity implements SensorEventListener {
         cameraLiveError = "";
         wirelessGhostTouchVerified = null;
         wirelessGhostTouchEvents = 0;
+        oledCurrentMeasured = false;
+        oledBlackCurrentMa = 0;
+        oledWhiteCurrentMa = 0;
+        oledDeltaCurrentMa = 0;
+        physicalCameraTotalCount = 0;
+        physicalCameraOpenedCount = 0;
+        physicalCameraAfSupportedCount = 0;
+        physicalCameraAfPassedCount = 0;
+        physicalCameraReport = "";
+        physicalCameraFailedIds = "";
+        speakerThdPercent = -1.0;
+        stereoLeftDb = 0.0;
+        stereoRightDb = 0.0;
+        stereoBalanceDiffDb = -1.0;
+        builtinMicTotalCount = 0;
+        builtinMicPassedCount = 0;
+        builtinMicSummary = "";
+        storageRand4kIops = 0.0;
+        storageRand4kMbps = 0.0;
 
         refreshDashboardLabels();
         scheduleTelemetrySync(true);
@@ -606,6 +718,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         gpuRenderer = probeGpuRendererEgl();
         probeWidevineDrm();
         probeUserCaCerts();
+        probeDisplayRefreshAndMultiDisplay();
+        probeSimNetworkLock();
 
         Display display = getWindowManager().getDefaultDisplay();
         DisplayMetrics dm = new DisplayMetrics();
@@ -769,6 +883,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                     String side = (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT)
                             ? "Ön"
                             : "Arka";
+                    if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                        frontCameraCount++;
+                    }
                     if (camSummary.length() > 0) camSummary.append(" • ");
                     camSummary.append(String.format(Locale.US, "#%s(%s %.1fMP%s%s)",
                             id, side, mp, fStr, thisOis ? " OIS" : ""));
@@ -891,6 +1008,136 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
     }
 
+    private void probeDisplayRefreshAndMultiDisplay() {
+        try {
+            DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+            if (dm != null) {
+                Display[] displays = dm.getDisplays();
+                displayCount = displays != null ? Math.max(1, displays.length) : 1;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            float peak = Settings.System.getFloat(getContentResolver(), "peak_refresh_rate", 0f);
+            if (peak > 0f) {
+                displayRefreshSettingHz = peak;
+            } else {
+                Display d = getWindowManager().getDefaultDisplay();
+                if (d != null) displayRefreshSettingHz = d.getRefreshRate();
+            }
+        } catch (Throwable ignored) {
+            try {
+                Display d = getWindowManager().getDefaultDisplay();
+                if (d != null) displayRefreshSettingHz = d.getRefreshRate();
+            } catch (Throwable ignored2) {
+            }
+        }
+    }
+
+    private void probeSimNetworkLock() {
+        try {
+            TelephonyManager tm = (TelephonyManager) getSystemService(Context.TELEPHONY_SERVICE);
+            if (tm != null) {
+                simStateCode = tm.getSimState();
+                simNetworkLocked = (simStateCode == TelephonyManager.SIM_STATE_NETWORK_LOCKED);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void startGnssProbe() {
+        try {
+            gnssPermissionGranted = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED;
+            if (!gnssPermissionGranted) return;
+            if (locationManager == null) {
+                locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            }
+            if (locationManager == null) return;
+            if (gnssCallback == null) {
+                gnssCallback = new GnssStatus.Callback() {
+                    @Override
+                    public void onSatelliteStatusChanged(GnssStatus status) {
+                        if (status == null) return;
+                        int count = status.getSatelliteCount();
+                        int used = 0;
+                        float maxCn0 = 0f;
+                        float sumCn0 = 0f;
+                        int cn0Count = 0;
+                        for (int i = 0; i < count; i++) {
+                            if (status.usedInFix(i)) used++;
+                            float cn0 = status.getCn0DbHz(i);
+                            if (cn0 > 0f) {
+                                if (cn0 > maxCn0) maxCn0 = cn0;
+                                sumCn0 += cn0;
+                                cn0Count++;
+                            }
+                        }
+                        boolean changed = (count > gnssVisibleSatellites || used > gnssUsedSatellites
+                                || maxCn0 > gnssMaxCn0DbHz + 1f);
+                        gnssVisibleSatellites = Math.max(gnssVisibleSatellites, count);
+                        gnssUsedSatellites = Math.max(gnssUsedSatellites, used);
+                        gnssMaxCn0DbHz = Math.max(gnssMaxCn0DbHz, maxCn0);
+                        if (cn0Count > 0) {
+                            gnssAvgCn0DbHz = Math.round((sumCn0 / cn0Count) * 10f) / 10f;
+                        }
+                        if (changed) scheduleTelemetrySync(false);
+                    }
+                };
+            }
+            locationManager.registerGnssStatusCallback(gnssCallback, mainHandler);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void stopGnssProbe() {
+        try {
+            if (locationManager != null && gnssCallback != null) {
+                locationManager.unregisterGnssStatusCallback(gnssCallback);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void enableNfcReader() {
+        try {
+            NfcAdapter nfc = NfcAdapter.getDefaultAdapter(this);
+            if (nfc != null && nfc.isEnabled()) {
+                int flags = NfcAdapter.FLAG_READER_NFC_A
+                        | NfcAdapter.FLAG_READER_NFC_B
+                        | NfcAdapter.FLAG_READER_NFC_F
+                        | NfcAdapter.FLAG_READER_NFC_V
+                        | NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS;
+                nfc.enableReaderMode(this, (Tag tag) -> {
+                    if (tag == null) return;
+                    byte[] id = tag.getId();
+                    StringBuilder sb = new StringBuilder();
+                    if (id != null) {
+                        for (byte b : id) sb.append(String.format(Locale.US, "%02X", b & 0xFF));
+                    }
+                    nfcTagDetected = true;
+                    nfcTagUidHex = sb.toString();
+                    try {
+                        if (vibrator != null && vibrator.hasVibrator()) {
+                            vibrator.vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    scheduleTelemetrySync(true);
+                }, flags, null);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void disableNfcReader() {
+        try {
+            NfcAdapter nfc = NfcAdapter.getDefaultAdapter(this);
+            if (nfc != null) nfc.disableReaderMode(this);
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -899,6 +1146,15 @@ public class MainActivity extends Activity implements SensorEventListener {
         frameCounter = 0;
         Choreographer.getInstance().postFrameCallback(frameCallback);
         registerHardwareSensors();
+        startGnssProbe();
+        enableNfcReader();
+        if (!batteryReceiverRegistered) {
+            try {
+                registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                batteryReceiverRegistered = true;
+            } catch (Throwable ignored) {
+            }
+        }
         scheduleTelemetrySync(true);
     }
 
@@ -908,6 +1164,15 @@ public class MainActivity extends Activity implements SensorEventListener {
         running = false;
         if (sensorManager != null) {
             sensorManager.unregisterListener(this);
+        }
+        stopGnssProbe();
+        disableNfcReader();
+        if (batteryReceiverRegistered) {
+            try {
+                unregisterReceiver(batteryReceiver);
+            } catch (Throwable ignored) {
+            }
+            batteryReceiverRegistered = false;
         }
         setTorch(false);
     }
@@ -938,6 +1203,18 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (pressure != null) {
             hasBarometer = true;
             sensorManager.registerListener(this, pressure, SensorManager.SENSOR_DELAY_GAME);
+        }
+        Sensor mag = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD);
+        if (mag != null) {
+            hasMagnetometer = true;
+            sensorManager.registerListener(this, mag, SensorManager.SENSOR_DELAY_UI);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Sensor hinge = sensorManager.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE);
+            if (hinge != null) {
+                hasHingeSensor = true;
+                sensorManager.registerListener(this, hinge, SensorManager.SENSOR_DELAY_UI);
+            }
         }
     }
 
@@ -1000,6 +1277,21 @@ public class MainActivity extends Activity implements SensorEventListener {
                     importantChange = true;
                 }
             }
+        } else if (type == Sensor.TYPE_MAGNETIC_FIELD) {
+            float magUt = (float) Math.sqrt(
+                    event.values[0] * event.values[0]
+                            + event.values[1] * event.values[1]
+                            + event.values[2] * event.values[2]);
+            magneticFieldUt = Math.round(magUt * 10f) / 10f;
+            if (!magnetometerPassed && magUt >= 18f && magUt <= 85f) {
+                magnetometerPassed = true;
+                importantChange = true;
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && type == Sensor.TYPE_HINGE_ANGLE) {
+            float deg = event.values[0];
+            hingeAngleDeg = Math.round(deg * 10f) / 10f;
+            if (deg < hingeMinAngleDeg) hingeMinAngleDeg = deg;
+            if (deg > hingeMaxAngleDeg) hingeMaxAngleDeg = deg;
         }
 
         // Auto-pass sensors verdict: handle both physical proximity models and models without proximity sensor
@@ -1924,39 +2216,105 @@ public class MainActivity extends Activity implements SensorEventListener {
             return;
         }
 
-        List<String> targets = new ArrayList<>();
-        String backId = null;
-        String frontId = null;
+        List<String[]> targets = new ArrayList<>(); // {logicalId, physicalIdOrEmpty}
+        Set<String> seenPairs = new LinkedHashSet<>();
         for (String id : cameraIdList) {
-            try {
-                Integer facing = cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING);
-                if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK && backId == null) backId = id;
-                if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT && frontId == null) frontId = id;
-            } catch (Exception ignored) {
+            if (seenPairs.add(id + ":")) {
+                targets.add(new String[]{id, ""});
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    CameraCharacteristics cc = cameraManager.getCameraCharacteristics(id);
+                    Set<String> physIds = cc.getPhysicalCameraIds();
+                    if (physIds != null && !physIds.isEmpty()) {
+                        for (String pid : physIds) {
+                            if (pid != null && !pid.isEmpty() && !pid.equals(id) && seenPairs.add(id + ":" + pid)) {
+                                targets.add(new String[]{id, pid});
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
             }
         }
-        if (backId != null) targets.add(backId);
-        if (frontId != null) targets.add(frontId);
-        if (targets.isEmpty()) targets.add(cameraIdList.get(0));
+        if (targets.isEmpty()) targets.add(new String[]{cameraIdList.get(0), ""});
+
+        physicalCameraTotalCount = targets.size();
+        physicalCameraOpenedCount = 0;
+        physicalCameraAfSupportedCount = 0;
+        physicalCameraAfPassedCount = 0;
+        StringBuilder reportSb = new StringBuilder();
+        StringBuilder failedSb = new StringBuilder();
 
         HandlerThread ht = new HandlerThread("SamCheckCamProbe");
         ht.start();
         Handler camHandler = new Handler(ht.getLooper());
-        boolean allOk = true;
+        boolean primaryBackOk = false;
+        boolean primaryFrontOk = false;
+        boolean hasBackTarget = false;
+        boolean hasFrontTarget = false;
         try {
-            for (String camId : targets) {
-                final CountDownLatch latch = new CountDownLatch(1);
-                final boolean[] openedOk = {false};
+            for (String[] pair : targets) {
+                final String logicalId = pair[0];
+                final String physId = pair[1];
+                final String labelId = physId.isEmpty() ? logicalId : (logicalId + "." + physId);
+                boolean isFront = false;
+                boolean supportsAf = false;
                 try {
-                    cameraManager.openCamera(camId, new CameraDevice.StateCallback() {
+                    CameraCharacteristics cc = cameraManager.getCameraCharacteristics(
+                            physId.isEmpty() ? logicalId : physId);
+                    Integer facing = cc.get(CameraCharacteristics.LENS_FACING);
+                    isFront = (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT);
+                    int[] afModes = cc.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+                    if (afModes != null) {
+                        for (int m : afModes) {
+                            if (m == CameraMetadata.CONTROL_AF_MODE_AUTO
+                                    || m == CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE) {
+                                supportsAf = true;
+                                break;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (physId.isEmpty()) {
+                    if (isFront) hasFrontTarget = true;
+                    else hasBackTarget = true;
+                }
+                if (supportsAf) physicalCameraAfSupportedCount++;
+
+                final boolean[] frameOk = {false};
+                final boolean[] afOk = {false};
+                final CountDownLatch openLatch = new CountDownLatch(1);
+                final CameraDevice[] devHolder = {null};
+                ImageReader reader = null;
+                try {
+                    reader = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 2);
+                    final CountDownLatch frameLatch = new CountDownLatch(1);
+                    reader.setOnImageAvailableListener(r -> {
+                        Image img = null;
+                        try {
+                            img = r.acquireLatestImage();
+                            if (img != null) {
+                                frameOk[0] = true;
+                                frameLatch.countDown();
+                            }
+                        } catch (Throwable ignored) {
+                        } finally {
+                            if (img != null) {
+                                try {
+                                    img.close();
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+                    }, camHandler);
+
+                    cameraManager.openCamera(logicalId, new CameraDevice.StateCallback() {
                         @Override
                         public void onOpened(CameraDevice camera) {
-                            openedOk[0] = true;
-                            try {
-                                camera.close();
-                            } catch (Exception ignored) {
-                            }
-                            latch.countDown();
+                            devHolder[0] = camera;
+                            openLatch.countDown();
                         }
 
                         @Override
@@ -1965,33 +2323,127 @@ public class MainActivity extends Activity implements SensorEventListener {
                                 camera.close();
                             } catch (Exception ignored) {
                             }
-                            latch.countDown();
+                            openLatch.countDown();
                         }
 
                         @Override
                         public void onError(CameraDevice camera, int error) {
-                            cameraLiveError = "Kamera #" + camId + " hata kodu: " + error;
+                            cameraLiveError = "Kamera #" + labelId + " hata kodu: " + error;
                             try {
                                 camera.close();
                             } catch (Exception ignored) {
                             }
-                            latch.countDown();
+                            openLatch.countDown();
                         }
                     }, camHandler);
-                    latch.await(2500, TimeUnit.MILLISECONDS);
-                } catch (Exception e) {
-                    cameraLiveError = "Kamera #" + camId + ": " + e.getMessage();
+
+                    if (openLatch.await(2200, TimeUnit.MILLISECONDS) && devHolder[0] != null) {
+                        final CameraDevice cam = devHolder[0];
+                        final CountDownLatch sessionLatch = new CountDownLatch(1);
+                        final CameraCaptureSession[] sessHolder = {null};
+                        CameraCaptureSession.StateCallback sessCb = new CameraCaptureSession.StateCallback() {
+                            @Override
+                            public void onConfigured(CameraCaptureSession session) {
+                                sessHolder[0] = session;
+                                sessionLatch.countDown();
+                            }
+
+                            @Override
+                            public void onConfigureFailed(CameraCaptureSession session) {
+                                sessionLatch.countDown();
+                            }
+                        };
+
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            OutputConfiguration outCfg = new OutputConfiguration(reader.getSurface());
+                            if (!physId.isEmpty()) {
+                                outCfg.setPhysicalCameraId(physId);
+                            }
+                            SessionConfiguration sc = new SessionConfiguration(
+                                    SessionConfiguration.SESSION_REGULAR,
+                                    Collections.singletonList(outCfg),
+                                    cmd -> camHandler.post(cmd),
+                                    sessCb);
+                            cam.createCaptureSession(sc);
+                        } else {
+                            cam.createCaptureSession(Collections.singletonList(reader.getSurface()), sessCb, camHandler);
+                        }
+
+                        if (sessionLatch.await(2000, TimeUnit.MILLISECONDS) && sessHolder[0] != null) {
+                            CaptureRequest.Builder req = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                            req.addTarget(reader.getSurface());
+                            if (supportsAf) {
+                                req.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+                                req.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+                            }
+                            final CountDownLatch afLatch = new CountDownLatch(1);
+                            sessHolder[0].setRepeatingRequest(req.build(), new CameraCaptureSession.CaptureCallback() {
+                                @Override
+                                public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result) {
+                                    Integer afState = result.get(CaptureResult.CONTROL_AF_STATE);
+                                    if (afState != null && (afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+                                            || afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
+                                            || afState == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN
+                                            || afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)) {
+                                        afOk[0] = true;
+                                        afLatch.countDown();
+                                    }
+                                }
+                            }, camHandler);
+
+                            frameLatch.await(1800, TimeUnit.MILLISECONDS);
+                            if (supportsAf) {
+                                afLatch.await(1800, TimeUnit.MILLISECONDS);
+                            }
+                            try {
+                                sessHolder[0].stopRepeating();
+                                sessHolder[0].close();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                } catch (Throwable e) {
+                    if (physId.isEmpty()) {
+                        cameraLiveError = "Kamera #" + labelId + ": " + e.getMessage();
+                    }
+                } finally {
+                    if (devHolder[0] != null) {
+                        try {
+                            devHolder[0].close();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (reader != null) {
+                        try {
+                            reader.close();
+                        } catch (Throwable ignored) {
+                        }
+                    }
                 }
-                if (openedOk[0]) {
-                    cameraLiveOpenedCount++;
+
+                if (frameOk[0]) {
+                    physicalCameraOpenedCount++;
+                    if (physId.isEmpty()) {
+                        cameraLiveOpenedCount++;
+                        if (isFront) primaryFrontOk = true;
+                        else primaryBackOk = true;
+                    }
+                    if (supportsAf && afOk[0]) physicalCameraAfPassedCount++;
+                    if (reportSb.length() > 0) reportSb.append(", ");
+                    reportSb.append("#").append(labelId)
+                            .append(isFront ? "(Ön" : "(Arka")
+                            .append(supportsAf ? (afOk[0] ? " OK AF✓)" : " OK)") : " OK)");
                 } else {
-                    allOk = false;
+                    if (failedSb.length() > 0) failedSb.append(",");
+                    failedSb.append(labelId);
                 }
             }
         } finally {
             ht.quitSafely();
         }
-        cameraLiveOpenPassed = allOk && cameraLiveOpenedCount > 0;
+        physicalCameraReport = reportSb.toString();
+        physicalCameraFailedIds = failedSb.toString();
+        cameraLiveOpenPassed = (!hasBackTarget || primaryBackOk) && (!hasFrontTarget || primaryFrontOk) && cameraLiveOpenedCount > 0;
     }
 
     private void runAutoVibrationAccelStage() {
@@ -2270,6 +2722,234 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
     }
 
+    /**
+     * Faz 3 (TASK-014): 48 kHz 1 kHz pure sine + AudioSource.UNPROCESSED THD% (2nd-5th harmonics),
+     * L/R stereo balance sweep, and per-microphone targeting via AudioDeviceInfo.
+     */
+    private void runAutoSpeakerThdAndStereoStage() {
+        if (audioManager == null) return;
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        int prevMode = audioManager.getMode();
+        boolean prevSpeaker = audioManager.isSpeakerphoneOn();
+        int prevVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        try {
+            audioManager.setMode(AudioManager.MODE_NORMAL);
+            audioManager.setSpeakerphoneOn(true);
+            int maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, Math.max(1, (maxVol * 3) / 4), 0);
+
+            // 1. 48 kHz 1 kHz pure sine THD% with AudioSource.UNPROCESSED (fallback VOICE_RECOGNITION / MIC)
+            short[] thdSlice = playSingleSineAndRecord(48000, 1000.0, 1.0f, 1.0f, null, true);
+            if (thdSlice != null && thdSlice.length >= 4096) {
+                double a1 = computeGoertzelMagnitude(thdSlice, thdSlice.length, 48000, 1000.0);
+                double a2 = computeGoertzelMagnitude(thdSlice, thdSlice.length, 48000, 2000.0);
+                double a3 = computeGoertzelMagnitude(thdSlice, thdSlice.length, 48000, 3000.0);
+                double a4 = computeGoertzelMagnitude(thdSlice, thdSlice.length, 48000, 4000.0);
+                double a5 = computeGoertzelMagnitude(thdSlice, thdSlice.length, 48000, 5000.0);
+                if (a1 > 1000.0) {
+                    double harmRms = Math.sqrt(a2 * a2 + a3 * a3 + a4 * a4 + a5 * a5);
+                    speakerThdPercent = Math.round(((harmRms / a1) * 100.0) * 10.0) / 10.0;
+                }
+            }
+
+            // 2. Stereo L / R channel balance
+            short[] leftSlice = playSingleSineAndRecord(48000, 1000.0, 1.0f, 0.0f, null, false);
+            short[] rightSlice = playSingleSineAndRecord(48000, 1000.0, 0.0f, 1.0f, null, false);
+            if (leftSlice != null && rightSlice != null && leftSlice.length >= 2048 && rightSlice.length >= 2048) {
+                double lMag = computeGoertzelMagnitude(leftSlice, leftSlice.length, 48000, 1000.0);
+                double rMag = computeGoertzelMagnitude(rightSlice, rightSlice.length, 48000, 1000.0);
+                stereoLeftDb = Math.round((20.0 * Math.log10(Math.max(1.0, lMag / leftSlice.length))) * 10.0) / 10.0;
+                stereoRightDb = Math.round((20.0 * Math.log10(Math.max(1.0, rMag / rightSlice.length))) * 10.0) / 10.0;
+                stereoBalanceDiffDb = Math.round(Math.abs(stereoLeftDb - stereoRightDb) * 10.0) / 10.0;
+            }
+
+            // 3. Multi-microphone targeting via AudioManager.getDevices(GET_DEVICES_INPUTS)
+            AudioDeviceInfo[] inputs = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS);
+            List<AudioDeviceInfo> builtinMics = new ArrayList<>();
+            if (inputs != null) {
+                for (AudioDeviceInfo dev : inputs) {
+                    if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
+                        builtinMics.add(dev);
+                    }
+                }
+            }
+            builtinMicTotalCount = builtinMics.size();
+            builtinMicPassedCount = 0;
+            StringBuilder micSb = new StringBuilder();
+            for (int idx = 0; idx < Math.min(builtinMics.size(), 4); idx++) {
+                AudioDeviceInfo mic = builtinMics.get(idx);
+                short[] mSlice = playSingleSineAndRecord(16000, 1000.0, 1.0f, 1.0f, mic, false);
+                boolean ok = false;
+                if (mSlice != null && mSlice.length >= 1024) {
+                    double sig = computeGoertzelMagnitude(mSlice, mSlice.length, 16000, 1000.0);
+                    double noi = computeGoertzelMagnitude(mSlice, mSlice.length, 16000, 1450.0) + 1.0;
+                    double snr = 20.0 * Math.log10(sig / noi);
+                    ok = snr >= 5.0;
+                }
+                if (ok) builtinMicPassedCount++;
+                String addr = mic.getAddress() != null && !mic.getAddress().isEmpty()
+                        ? mic.getAddress()
+                        : ("Mic" + (idx + 1));
+                if (micSb.length() > 0) micSb.append(", ");
+                micSb.append(addr).append(ok ? ":OK" : ":Zayıf");
+            }
+            builtinMicSummary = micSb.toString();
+        } catch (Throwable ignored) {
+        } finally {
+            try {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, prevVol, 0);
+                audioManager.setSpeakerphoneOn(prevSpeaker);
+                audioManager.setMode(prevMode);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private short[] playSingleSineAndRecord(int rate, double freqHz, float leftGain, float rightGain,
+                                            AudioDeviceInfo preferredMic, boolean preferUnprocessed) {
+        AudioTrack track = null;
+        AudioRecord rec = null;
+        try {
+            int outMs = 850;
+            int outSamples = (rate * outMs) / 1000;
+            short[] stereoPcm = new short[outSamples * 2];
+            for (int i = 0; i < outSamples; i++) {
+                short v = (short) (Math.sin(2.0 * Math.PI * i * freqHz / rate) * 24000.0);
+                stereoPcm[i * 2] = (short) (v * leftGain);
+                stereoPcm[i * 2 + 1] = (short) (v * rightGain);
+            }
+            track = new AudioTrack(
+                    new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build(),
+                    new AudioFormat.Builder()
+                            .setSampleRate(rate)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .build(),
+                    stereoPcm.length * 2,
+                    AudioTrack.MODE_STATIC,
+                    AudioManager.AUDIO_SESSION_ID_GENERATE);
+            track.write(stereoPcm, 0, stereoPcm.length);
+            track.setStereoVolume(leftGain, rightGain);
+
+            int minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuf <= 0) minBuf = 4096;
+            int[] sources = preferUnprocessed
+                    ? new int[]{MediaRecorder.AudioSource.UNPROCESSED, MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC}
+                    : new int[]{MediaRecorder.AudioSource.MIC};
+            for (int src : sources) {
+                try {
+                    AudioRecord cand = new AudioRecord(src, rate, AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf * 2, rate));
+                    if (cand.getState() == AudioRecord.STATE_INITIALIZED) {
+                        rec = cand;
+                        break;
+                    }
+                    cand.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (rec == null) return null;
+            if (preferredMic != null) {
+                rec.setPreferredDevice(preferredMic);
+            }
+
+            short[] captured = new short[(rate * 750) / 1000];
+            track.play();
+            rec.startRecording();
+            int offset = 0;
+            long deadline = System.currentTimeMillis() + 850;
+            while (offset < captured.length && System.currentTimeMillis() < deadline) {
+                int r = rec.read(captured, offset, Math.min(2048, captured.length - offset));
+                if (r > 0) offset += r;
+                else break;
+            }
+            rec.stop();
+            int startIdx = Math.min(offset / 4, rate / 5);
+            int winLen = offset - startIdx;
+            if (winLen <= 1024) return null;
+            short[] slice = new short[winLen];
+            System.arraycopy(captured, startIdx, slice, 0, winLen);
+            return slice;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            try {
+                if (rec != null) rec.release();
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (track != null) {
+                    track.stop();
+                    track.release();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * Faz 3 (TASK-012): Measures battery current delta between full-black and full-white at 100% brightness
+     * while unplugged (on battery) to distinguish true AMOLED from aftermarket Incell/LCD panels.
+     */
+    private void runOledCurrentProbeOnBattery() {
+        oledCurrentMeasured = false;
+        oledBlackCurrentMa = 0;
+        oledWhiteCurrentMa = 0;
+        oledDeltaCurrentMa = 0;
+        if (!Boolean.TRUE.equals(stressOnBattery)) return;
+        final View overlay = new View(this);
+        try {
+            mainHandler.post(() -> {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.screenBrightness = 1.0f;
+                getWindow().setAttributes(lp);
+                overlay.setBackgroundColor(Color.BLACK);
+                rootContainer.addView(overlay, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            });
+            Thread.sleep(1000);
+            int blackSum = 0, blackCnt = 0;
+            for (int i = 0; i < 6; i++) {
+                int c = Math.abs(readBatterySnapshot()[4]);
+                if (c > 0) {
+                    blackSum += c;
+                    blackCnt++;
+                }
+                Thread.sleep(500);
+            }
+            mainHandler.post(() -> overlay.setBackgroundColor(Color.WHITE));
+            Thread.sleep(1000);
+            int whiteSum = 0, whiteCnt = 0;
+            for (int i = 0; i < 6; i++) {
+                int c = Math.abs(readBatterySnapshot()[4]);
+                if (c > 0) {
+                    whiteSum += c;
+                    whiteCnt++;
+                }
+                Thread.sleep(500);
+            }
+            if (blackCnt > 0 && whiteCnt > 0) {
+                oledBlackCurrentMa = Math.round(blackSum / (float) blackCnt);
+                oledWhiteCurrentMa = Math.round(whiteSum / (float) whiteCnt);
+                oledDeltaCurrentMa = oledWhiteCurrentMa - oledBlackCurrentMa;
+                oledCurrentMeasured = true;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            mainHandler.post(() -> {
+                try {
+                    rootContainer.removeView(overlay);
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+    }
+
     /** Turns the rear torch on and waits for the camera service to confirm it really switched on. */
     private void runAutoTorchVerifyStage() {
         if (cameraManager == null || rearTorchCameraId == null) {
@@ -2478,6 +3158,32 @@ public class MainActivity extends Activity implements SensorEventListener {
             double rSec = Math.max(0.01, (System.nanoTime() - rStart) / 1_000_000_000.0);
             storageReadMbps = chunks / rSec;
             storageIntegrityOk = ok;
+
+            // Faz 3 (TASK-015): 4 KB random fsync UFS wear speed check (128 x 4 KB)
+            File randFile = new File(cacheDir, "samcheck_ufs_4k.bin");
+            try (RandomAccessFile raf = new RandomAccessFile(randFile, "rw")) {
+                byte[] blk = new byte[4096];
+                for (int i = 0; i < blk.length; i++) blk[i] = (byte) ((i * 73 + 11) & 0xFF);
+                raf.setLength(1024L * 1024L); // 1 MB workspace
+                final int ops = 128;
+                long t4k = System.nanoTime();
+                for (int op = 0; op < ops; op++) {
+                    long pos = ((long) ((op * 7919) % 256)) * 4096L;
+                    raf.seek(pos);
+                    blk[0] = (byte) (op & 0xFF);
+                    raf.write(blk);
+                    raf.getFD().sync();
+                }
+                double sec4k = Math.max(0.01, (System.nanoTime() - t4k) / 1_000_000_000.0);
+                storageRand4kIops = Math.round((ops / sec4k) * 10.0) / 10.0;
+                storageRand4kMbps = Math.round(((ops * 4096.0 / (1024.0 * 1024.0)) / sec4k) * 100.0) / 100.0;
+            } catch (Throwable ignored) {
+            } finally {
+                if (randFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    randFile.delete();
+                }
+            }
         } catch (Exception ioError) {
             // Disk full / permission / transient I/O error: not proof of a broken chip
             storageIntegrityOk = null;
@@ -2513,9 +3219,10 @@ public class MainActivity extends Activity implements SensorEventListener {
                 updateStressProgress(38, "3/7 • Hoparlör ↔ Mikrofon akustik döngü (1k+2k Hz)...");
                 runAutoAcousticLoopbackStage();
 
-                // 3b. Top earpiece -> top mic, loudspeaker -> top mic, rear torch confirmation
-                updateStressProgress(44, "3/7 • Üst ahize, üst mikrofon ve arka fener otomatik kontrol ediliyor...");
+                // 3b. Top earpiece -> top mic, loudspeaker -> top mic, speaker THD%/stereo/multi-mic & rear torch
+                updateStressProgress(44, "3/7 • Üst ahize, stereo hoparlör cızırtısı (THD), mikrofonlar ve fener kontrol ediliyor...");
                 runAutoEarpieceTopMicStage();
+                runAutoSpeakerThdAndStereoStage();
                 runAutoTorchVerifyStage();
 
                 // 4. 16 MB RAM bit integrity & bandwidth
@@ -2542,6 +3249,10 @@ public class MainActivity extends Activity implements SensorEventListener {
                     }
                 }
                 stressOnBattery = readBatterySnapshot()[3] == 0;
+                if (Boolean.TRUE.equals(stressOnBattery)) {
+                    updateStressProgress(71, "7/7 • Ekran OLED/LCD akım farkı ölçülüyor (siyah ↔ beyaz)...");
+                    runOledCurrentProbeOnBattery();
+                }
                 stressPeakDrawMa = 0;
                 stressVoltDistinct = 0;
                 int[] baseSnap = readBatterySnapshot();
@@ -2822,6 +3533,56 @@ public class MainActivity extends Activity implements SensorEventListener {
                 json.put("wirelessGhostTouchVerified", wirelessGhostTouchVerified.booleanValue());
             }
             json.put("wirelessGhostTouchEvents", wirelessGhostTouchEvents);
+
+            // v3.6.0 (Faz 3) Deep Hardware Measurements
+            json.put("oledCurrentMeasured", oledCurrentMeasured);
+            if (oledCurrentMeasured) {
+                json.put("oledBlackCurrentMa", oledBlackCurrentMa);
+                json.put("oledWhiteCurrentMa", oledWhiteCurrentMa);
+                json.put("oledDeltaCurrentMa", oledDeltaCurrentMa);
+            }
+            json.put("choreographerPeakHz", choreographerPeakHz);
+            json.put("displayRefreshSettingHz", Math.round(displayRefreshSettingHz));
+            json.put("physicalCameraTotalCount", physicalCameraTotalCount);
+            json.put("physicalCameraOpenedCount", physicalCameraOpenedCount);
+            json.put("physicalCameraAfSupportedCount", physicalCameraAfSupportedCount);
+            json.put("physicalCameraAfPassedCount", physicalCameraAfPassedCount);
+            if (!physicalCameraReport.isEmpty()) json.put("physicalCameraReport", physicalCameraReport);
+            if (!physicalCameraFailedIds.isEmpty()) json.put("physicalCameraFailedIds", physicalCameraFailedIds);
+            json.put("frontCameraCount", frontCameraCount);
+            if (speakerThdPercent >= 0) json.put("speakerThdPercent", speakerThdPercent);
+            if (stereoBalanceDiffDb >= 0) {
+                json.put("stereoLeftDb", stereoLeftDb);
+                json.put("stereoRightDb", stereoRightDb);
+                json.put("stereoBalanceDiffDb", stereoBalanceDiffDb);
+            }
+            json.put("builtinMicTotalCount", builtinMicTotalCount);
+            json.put("builtinMicPassedCount", builtinMicPassedCount);
+            if (!builtinMicSummary.isEmpty()) json.put("builtinMicSummary", builtinMicSummary);
+            json.put("gnssPermissionGranted", gnssPermissionGranted);
+            json.put("gnssVisibleSatellites", gnssVisibleSatellites);
+            json.put("gnssUsedSatellites", gnssUsedSatellites);
+            json.put("gnssMaxCn0DbHz", Math.round(gnssMaxCn0DbHz * 10.0) / 10.0);
+            json.put("gnssAvgCn0DbHz", gnssAvgCn0DbHz);
+            json.put("nfcTagDetected", nfcTagDetected);
+            if (!nfcTagUidHex.isEmpty()) json.put("nfcTagUidHex", nfcTagUidHex);
+            json.put("hasMagnetometer", hasMagnetometer);
+            if (magneticFieldUt >= 0) json.put("magneticFieldUt", magneticFieldUt);
+            json.put("magnetometerPassed", magnetometerPassed);
+            json.put("hasHingeSensor", hasHingeSensor);
+            if (hingeAngleDeg >= 0) {
+                json.put("hingeAngleDeg", hingeAngleDeg);
+                json.put("hingeMinAngleDeg", Math.round(hingeMinAngleDeg * 10.0) / 10.0);
+                json.put("hingeMaxAngleDeg", Math.round(hingeMaxAngleDeg * 10.0) / 10.0);
+            }
+            json.put("displayCount", displayCount);
+            json.put("wirelessChargingDetected", wirelessChargingDetected);
+            if (storageRand4kIops > 0) {
+                json.put("storageRand4kIops", storageRand4kIops);
+                json.put("storageRand4kMbps", storageRand4kMbps);
+            }
+            json.put("simStateCode", simStateCode);
+            json.put("simNetworkLocked", simNetworkLocked);
         } catch (Exception ignored) {
         }
         return json;
@@ -2906,20 +3667,27 @@ public class MainActivity extends Activity implements SensorEventListener {
      */
     private class AmoledTestView extends FrameLayout {
         private final String[] colors = {
-                "#000000", "#FFFFFF", "#1A1A1A", "#FF0000", "#00FF00", "#0000FF"
+                "#000000", "#FFFFFF", "#0D0D0D", "#1A1A1A", "#808080", "#FF0000", "#00FF00", "#0000FF"
+        };
+        private final float[] stepBrightness = {
+                1.0f, 1.0f, 0.20f, 0.22f, 1.0f, 1.0f, 1.0f, 1.0f
         };
         private final String[] titles = {
-                "1/6 • SAF SİYAH — Yan Sanayi LCD Arka Işık Kontrolü",
-                "2/6 • SAF BEYAZ (%100) — AMOLED Hayalet / Durum Çubuğu Yanığı",
-                "3/6 • %10 KOYU GRİ — Kopya OLED Yeşillenme & Revize Toz İzi",
-                "4/6 • SAF KIRMIZI — Ölü / Takılı Piksel Kontrolü",
-                "5/6 • SAF YEŞİL — Homojenlik Kontrolü",
-                "6/6 • SAF MAVİ — Mavi AMOLED Yıpranma Kontrolü"
+                "1/8 • SAF SİYAH (%100) — Yan Sanayi LCD Arka Işık Kontrolü",
+                "2/8 • SAF BEYAZ (%100) — AMOLED Hayalet / Durum Çubuğu Yanığı",
+                "3/8 • %5 KOYU GRİ (%20 Parlaklık) — AMOLED Yeşil Ton & Mura Kontrolü",
+                "4/8 • %10 KOYU GRİ (%22 Parlaklık) — Yeşil Çizgi, Bantlanma & Toz İzi",
+                "5/8 • %50 ORTA GRİ (%100) — Renk Eşitliği & Gölgelenme Kontrolü",
+                "6/8 • SAF KIRMIZI — Ölü / Takılı Piksel Kontrolü",
+                "7/8 • SAF YEŞİL — Homojenlik Kontrolü",
+                "8/8 • SAF MAVİ — Mavi AMOLED Yıpranma Kontrolü"
         };
         private final String[] hints = {
                 "Karanlıkta kenarlardan gri ışık sızıyorsa YAN SANAYİ LCD ekrandır! Orijinal AMOLED zifiri siyah kalır. Sonraki renk için boş alana dokunun.",
                 "Özellikle en üstteki saat/pil çubuğunda ve klavye yerinde pembe/sarı iz (hayalet ekran) var mı bakın. Sonraki renk için dokunun.",
-                "Düşük gride belirgin dalgalanma, leke veya cam altında toz/kabarcık var mı inceleyin.",
+                "Düşük parlaklıkta (%20) ekranda belirgin yeşil/pembe bulutlanma veya dikey çizgi izi var mı bakın.",
+                "Düşük gride belirgin dalgalanma, yeşil çizgi, leke veya cam altında toz/kabarcık var mı inceleyin.",
+                "Tam parlaklık orta gride ekranın bir yarısı daha koyu/sarımsı mı veya yanık gölgesi kalmış mı bakın.",
                 "Siyah kalan veya farklı renkte parlayan piksel var mı bakın.",
                 "Ekran genelinde renk tonu eşit mi kontrol edin.",
                 "Son renk! İncelemeyi bitirdiyseniz aşağıdan sonucu onaylayıp bilgisayara gönderin."
@@ -3013,6 +3781,9 @@ public class MainActivity extends Activity implements SensorEventListener {
             setBackgroundColor(Color.parseColor(colors[step]));
             tvTitle.setText(titles[step]);
             tvHint.setText(hints[step]);
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.screenBrightness = stepBrightness[step];
+            getWindow().setAttributes(lp);
         }
     }
 

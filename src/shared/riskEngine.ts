@@ -19,6 +19,12 @@ import {
 } from './types';
 import { lookupModelSpec, parseFlexibleSamsungDate } from './samsungDatabase';
 import { isCorruptOrTestImei, verifyImeiTacAgainstModel } from './tacDatabase';
+import {
+  classifySpeakerThd,
+  classifyStereoBalance,
+  evaluateOledCurrentDelta,
+  isSamsungS20S21TelephotoRestricted,
+} from './audioMetrics';
 
 export const EDEVLET_IMEI_URL = 'https://www.turkiye.gov.tr/imei-sorgulama';
 
@@ -1303,6 +1309,215 @@ export function evaluateDeviceRisks(params: {
       severity: 'info',
       title: 'Temmuz 2026 Güvenlik Yaması Güncellemesi Önerilir',
       description: `Cihazın güvenlik yaması (${software.securityPatchDate}) Temmuz 2026 öncesinde. Samsung Hırsızlık Koruması güvenlik düzeltmesi (CVE-2026-21039) için cihazı teslim aldıktan sonra yazılım güncellemesi yapmanız önerilir.`,
+    });
+  }
+
+  // 9h. Faz 3 — OLED vs Incell/LCD Current Delta, Real Choreographer Hz, Physical Camera Lenses + AF,
+  // Speaker THD%/Stereo/Multi-Mic, GNSS/NFC/Compass/Foldable/Qi/UFS 4KB & SIM Network Lock (TASK-012..015)
+  if (apkTelemetry) {
+    // TASK-012: OLED vs Incell/LCD battery current difference on battery
+    const oledEval = evaluateOledCurrentDelta({
+      measured: apkTelemetry.oledCurrentMeasured,
+      blackMa: apkTelemetry.oledBlackCurrentMa,
+      whiteMa: apkTelemetry.oledWhiteCurrentMa,
+      deltaMa: apkTelemetry.oledDeltaCurrentMa,
+      expectedPanelType: displayHardware.expectedPanelType,
+    });
+    if (oledEval.verdict === 'lcd_suspected') {
+      score -= 16;
+      findings.push({
+        id: 'oled-current-lcd-suspect',
+        severity: 'warning',
+        title: `Ekran Akım Farkı Çok Düşük (+${apkTelemetry.oledDeltaCurrentMa ?? 0} mA) — Yan Sanayi Incell/LCD Şüphesi`,
+        description: `Pilde %100 parlaklıkta saf siyah (${apkTelemetry.oledBlackCurrentMa ?? 0} mA) ile saf beyaz (${apkTelemetry.oledWhiteCurrentMa ?? 0} mA) arasındaki akım farkı gerçek AMOLED panellerde beklenenden çok düşük. Yan sanayi Incell/LCD ekran takılmış olabilir; karanlık ortamda Saf Siyah testiyle doğrulayın.`,
+      });
+    } else if (oledEval.verdict === 'oled_confirmed') {
+      findings.push({
+        id: 'oled-current-verified',
+        severity: 'good',
+        title: `Gerçek AMOLED Akım Davranışı Doğrulandı (+${apkTelemetry.oledDeltaCurrentMa ?? 0} mA)`,
+        description: `Pilde saf siyah (${apkTelemetry.oledBlackCurrentMa ?? 0} mA) ve saf beyaz (${apkTelemetry.oledWhiteCurrentMa ?? 0} mA) arasındaki güç çekişi farkı orijinal piksel-tabanlı OLED panel davranışıyla uyumlu.`,
+      });
+    }
+
+    // TASK-012: Choreographer real Hz vs 60 Hz power-saving false-alarm protection
+    if (
+      displayHardware.expectedMaxHz !== null &&
+      displayHardware.expectedMaxHz >= 90 &&
+      (apkTelemetry.choreographerPeakHz ?? 0) > 0 &&
+      (apkTelemetry.choreographerPeakHz ?? 0) <= 62 &&
+      (apkTelemetry.displayRefreshSettingHz ?? 0) > 0 &&
+      (apkTelemetry.displayRefreshSettingHz ?? 0) <= 62
+    ) {
+      findings.push({
+        id: 'display-60hz-power-saving-mode',
+        severity: 'info',
+        title: 'Ekran Şu An 60 Hz (Standart / Güç Tasarrufu) Modunda',
+        description: `Cihazın fabrika ekranı ${displayHardware.expectedMaxHz} Hz destekliyor ancak sistem ayarı şu an 60 Hz seçili olduğundan canlı akıcılık ${apkTelemetry.choreographerPeakHz} Hz ölçüldü. Bu bir arıza değildir; yüksek yenileme hızını test etmek için Ekran > Pürüzsüz Hareket ayarını Uyarlanabilir yapabilirsiniz.`,
+      });
+    }
+
+    // TASK-013: Physical camera lenses (getPhysicalCameraIds) + AF trigger + S20/S21 telephoto restriction guard
+    if (
+      typeof apkTelemetry.physicalCameraTotalCount === 'number' &&
+      apkTelemetry.physicalCameraTotalCount > 0
+    ) {
+      const total = apkTelemetry.physicalCameraTotalCount;
+      const opened = apkTelemetry.physicalCameraOpenedCount ?? 0;
+      if (opened < total) {
+        if (isSamsungS20S21TelephotoRestricted(identity.modelCode) && opened >= 2) {
+          findings.push({
+            id: 'camera-s20-s21-telephoto-restricted',
+            severity: 'info',
+            title: 'Bilgi Notu: S20 / S21 Serisi Telefoto Lens Sistem Kısıtı',
+            description: `Bu modelde (${identity.marketingName}) telefoto lens Samsung yazılım kısıtı nedeniyle 3. parti test uygulamalarına kapalıdır (${opened}/${total} lens doğrudan açıldı). Arıza değildir; stok Kamera uygulamasında 3x yakınlaştırmayı gözle kontrol edin.`,
+          });
+        } else {
+          score -= 14;
+          findings.push({
+            id: 'physical-camera-lens-failed',
+            severity: 'warning',
+            title: `Bazı Fiziksel Kamera Lenslerinden Görüntü Alınamadı (${opened}/${total})`,
+            description: `Erişilebilir kamera lenslerinin tamamı kare veremedi${
+              apkTelemetry.physicalCameraFailedIds
+                ? ` (yanıt vermeyen ID: ${apkTelemetry.physicalCameraFailedIds})`
+                : ''
+            }. Arka ultra geniş, telefoto veya ön kamera modülünde kopukluk/arıza olabilir; stok Kamera uygulamasında tüm zoom kademelerini kontrol edin.`,
+          });
+        }
+      }
+      if (
+        (apkTelemetry.physicalCameraAfSupportedCount ?? 0) > 0 &&
+        (apkTelemetry.physicalCameraAfPassedCount ?? 0) === 0
+      ) {
+        score -= 10;
+        findings.push({
+          id: 'camera-autofocus-no-response',
+          severity: 'warning',
+          title: 'Kamera Otomatik Odaklama (AF) Tepki Vermedi',
+          description:
+            'Odak destekli lenslere otomatik odak komutu gönderildi ancak 2 saniye içinde odak kilidi alınamadı. Lens motoru takılı kalmış olabilir; stok kamerada yakın ve uzak nesnelere netlemeyi gözle deneyin.',
+        });
+      }
+    }
+
+    // TASK-014: Speaker THD %, Stereo L/R balance & Built-in multi-mic targeting
+    const thdEval = classifySpeakerThd(apkTelemetry.speakerThdPercent);
+    if (thdEval.verdict === 'distortion') {
+      score -= 12;
+      findings.push({
+        id: 'speaker-thd-distortion',
+        severity: 'warning',
+        title: `Hoparlörde Cızırtı / Harmonik Bozulma Tespit Edildi (%${apkTelemetry.speakerThdPercent?.toFixed(1)} THD)`,
+        description:
+          '1 kHz saf sinüs testinde %10 üzerinde harmonik bozulma ölçüldü. Hoparlör diyaframı yırtılmış veya hoparlör ızgarası kir/sıvı nedeniyle tıkanmış olabilir.',
+      });
+    } else if (thdEval.verdict === 'clean') {
+      findings.push({
+        id: 'speaker-thd-clean',
+        severity: 'good',
+        title: `Hoparlör Ses Temizliği (THD) Başarılı (%${apkTelemetry.speakerThdPercent?.toFixed(1)})`,
+        description: '1 kHz akustik testte hoparlör cızırtı/bozulma oranı %5 altında ölçüldü.',
+      });
+    }
+
+    const stereoEval = classifyStereoBalance(
+      apkTelemetry.stereoLeftDb,
+      apkTelemetry.stereoRightDb,
+      apkTelemetry.stereoBalanceDiffDb
+    );
+    if (stereoEval.status === 'one_side_silent' || stereoEval.status === 'imbalanced') {
+      score -= 10;
+      findings.push({
+        id: 'stereo-balance-imbalance',
+        severity: 'warning',
+        title: `Stereo Hoparlör Dengesizliği (${stereoEval.label})`,
+        description:
+          'Sol (üst ahize) ve sağ (alt ana hoparlör) kanalları arasında 12 dB üzerinde ses seviyesi farkı veya tek taraflı sessizlik algılandı. Üst veya alt hoparlör zayıf/tıkalı olabilir.',
+      });
+    }
+
+    if (
+      (apkTelemetry.builtinMicTotalCount ?? 0) >= 2 &&
+      (apkTelemetry.builtinMicPassedCount ?? 0) < (apkTelemetry.builtinMicTotalCount ?? 0)
+    ) {
+      score -= 8;
+      findings.push({
+        id: 'multi-mic-weak-channel',
+        severity: 'warning',
+        title: `Bazı Dahili Mikrofon Kanalları Zayıf (${apkTelemetry.builtinMicPassedCount}/${apkTelemetry.builtinMicTotalCount})`,
+        description: `Cihazdaki dahili mikrofonlar tek tek test edildi (${
+          apkTelemetry.builtinMicSummary || 'ayrıntı yok'
+        }). Alt veya üst/arka mikrofon deliği tıkanmış ya da arızalı olabilir.`,
+      });
+    }
+
+    // TASK-015: GNSS/GPS (indoor-safe), NFC active tag, Magnetometer, Foldable hinge, UFS 4K fsync
+    if ((apkTelemetry.gnssVisibleSatellites ?? 0) >= 4 && (apkTelemetry.gnssMaxCn0DbHz ?? 0) >= 25) {
+      findings.push({
+        id: 'gnss-signal-good',
+        severity: 'good',
+        title: `GPS / Uydu Anteni Sağlam (${apkTelemetry.gnssVisibleSatellites} Uydu, Maks ${apkTelemetry.gnssMaxCn0DbHz} dB-Hz)`,
+        description: 'Cihazın uydu alıcısı güçlü sinyal yakaladı.',
+      });
+    } else if (apkTelemetry.gnssPermissionGranted && (apkTelemetry.gnssVisibleSatellites ?? 0) === 0) {
+      findings.push({
+        id: 'gnss-indoor-no-signal',
+        severity: 'info',
+        title: 'GPS Uydusu Kapalı Mekânda Algılanamadı (Arıza Değildir)',
+        description:
+          'Bina içinde uydu sinyali alınamaması normaldir. GPS antenini kesin doğrulamak için telefonu pencere kenarında veya açık alanda birkaç saniye tutun.',
+      });
+    }
+
+    if (apkTelemetry.nfcTagDetected) {
+      findings.push({
+        id: 'nfc-tag-verified',
+        severity: 'good',
+        title: 'NFC Anteni Temassız Kartla Doğrulandı',
+        description: `Temassız kart/etiket başarıyla okundu${
+          apkTelemetry.nfcTagUidHex ? ` (UID: ${apkTelemetry.nfcTagUidHex})` : ''
+        }. Arka kapak NFC bobini sağlam.`,
+      });
+    }
+
+    if (
+      apkTelemetry.hasMagnetometer &&
+      typeof apkTelemetry.magneticFieldUt === 'number' &&
+      apkTelemetry.magneticFieldUt >= 0 &&
+      (apkTelemetry.magneticFieldUt < 10 || apkTelemetry.magneticFieldUt > 120)
+    ) {
+      score -= 6;
+      findings.push({
+        id: 'magnetometer-abnormal',
+        severity: 'warning',
+        title: `Pusula / Manyetometre Sensörü Olağandışı Değer (${apkTelemetry.magneticFieldUt} µT)`,
+        description:
+          'Normal Dünya manyetik alanı 20–75 µT aralığındadır. Mıknatıslı kılıf yoksa pusula sensörü donmuş veya kalibrasyonu bozuk olabilir.',
+      });
+    }
+
+    if (typeof apkTelemetry.storageRand4kIops === 'number' && apkTelemetry.storageRand4kIops > 0 && apkTelemetry.storageRand4kIops < 150) {
+      score -= 8;
+      findings.push({
+        id: 'storage-ufs-4k-slow',
+        severity: 'warning',
+        title: `Depolama 4 KB Rastgele Yazma Hızı Çok Düşük (${apkTelemetry.storageRand4kIops} IOPS)`,
+        description:
+          'UFS/NAND depolama yongasının küçük blok (4 KB fsync) hızı beklenenden düşük. Hafıza yongası yıpranmış veya depolama alanı kritik düzeyde dolu olabilir.',
+      });
+    }
+  }
+
+  // TASK-015: SIM Carrier / Network Lock (from APK TelephonyManager or ADB gsm.sim.state)
+  if (apkTelemetry?.simNetworkLocked === true || connectivity?.simNetworkLocked === true) {
+    score -= 30;
+    findings.push({
+      id: 'sim-network-locked',
+      severity: 'critical',
+      title: 'SIM Operatör Kilidi (Network Locked) Tespit Edildi!',
+      description:
+        'Takılı SIM kartta cihaz operatör kilidi (SIM_STATE_NETWORK_LOCKED) bildirdi. Yurtdışı operatör kilitli cihazlar Türkiye hatlarıyla çalışmayabilir.',
     });
   }
 

@@ -64,6 +64,12 @@ import {
   parsePrivacyAuditOutput,
 } from '../../electron/privacyAuditService';
 import { isCorruptOrTestImei, verifyImeiTacAgainstModel } from '../shared/tacDatabase';
+import {
+  classifySpeakerThd,
+  classifyStereoBalance,
+  evaluateOledCurrentDelta,
+  isSamsungS20S21TelephotoRestricted,
+} from '../shared/audioMetrics';
 
 const ALL_PASSED_CHECKS = DEFAULT_PHYSICAL_CHECKS.map((item) => ({ ...item, status: 'pass' as const }));
 
@@ -1580,5 +1586,272 @@ add device 3: /dev/input/event5
       })
     );
     expect(pdfHtml).toContain('Gizlilik, Casus Yazılım');
+  });
+});
+
+describe('Faz 3 (v3.6.0): OLED current delta, physical camera lenses + AF, speaker THD/stereo/multi-mic & GNSS/NFC/compass/fold/Qi/4KB/SIM', () => {
+  const makeTele = (overrides: Record<string, unknown> = {}) => ({
+    updatedAtMs: Date.now(),
+    updatedAtIso: new Date().toISOString(),
+    liveHz: 120,
+    physicalInches: 6.8,
+    xdpi: 500,
+    ydpi: 500,
+    isHdrSupported: true,
+    isWideColorGamut: true,
+    hasJazzhandMultitouch: true,
+    completedColorSteps: 8,
+    amoledPass: null as boolean | null,
+    maxTouchPoints: 10,
+    edgeCoveragePercent: 100,
+    touchGridPassed: true,
+    touchPass: null as boolean | null,
+    proximityPassed: true,
+    lightPassed: true,
+    currentLux: 200,
+    gyroPassed: true,
+    accelPassed: true,
+    sensorsPass: null as boolean | null,
+    earpiecePlayed: true,
+    speakerPlayed: true,
+    audioPass: null as boolean | null,
+    micPassed: true,
+    maxMicDb: 68,
+    micVerdict: null as boolean | null,
+    volumeUpPressed: true,
+    volumeDownPressed: true,
+    vibrationTriggered: true,
+    keysVibPass: null as boolean | null,
+    cameraModuleCount: 5,
+    hasHardwareOis: true,
+    torchTested: true,
+    cameraTorchPass: null as boolean | null,
+    hasBarometer: true,
+    currentHpa: 1012,
+    maxDeltaHpa: 1.8,
+    barometerSealPassed: true,
+    bodySealPass: null as boolean | null,
+    ...overrides,
+  });
+
+  it('TASK-012: distinguishes OLED vs Incell/LCD current delta, skips PLS LCD models & protects 60 Hz power-saving mode', () => {
+    expect(
+      evaluateOledCurrentDelta({
+        measured: true,
+        blackMa: 160,
+        whiteMa: 420,
+        deltaMa: 260,
+        expectedPanelType: 'Dynamic AMOLED 2X',
+      }).verdict
+    ).toBe('oled_confirmed');
+
+    expect(
+      evaluateOledCurrentDelta({
+        measured: true,
+        blackMa: 340,
+        whiteMa: 355,
+        deltaMa: 15,
+        expectedPanelType: 'Dynamic AMOLED 2X',
+      }).verdict
+    ).toBe('lcd_suspected');
+
+    // PLS LCD model skipped without false alarm
+    expect(
+      evaluateOledCurrentDelta({
+        measured: true,
+        blackMa: 340,
+        whiteMa: 350,
+        deltaMa: 10,
+        expectedPanelType: 'PLS LCD',
+      }).verdict
+    ).toBe('skipped_lcd_model');
+
+    expect(evaluateOledCurrentDelta({ measured: false, expectedPanelType: 'Dynamic AMOLED 2X' }).verdict).toBe(
+      'unmeasured'
+    );
+
+    const base = createDemoReport('clean-tr-s24u');
+    const incellSuspect = evaluateDeviceRisks({
+      ...base,
+      apkTelemetry: makeTele({
+        oledCurrentMeasured: true,
+        oledBlackCurrentMa: 340,
+        oledWhiteCurrentMa: 355,
+        oledDeltaCurrentMa: 15,
+      }),
+    });
+    expect(incellSuspect.findings.some((f) => f.id === 'oled-current-lcd-suspect')).toBe(true);
+
+    // 60 Hz power saving setting -> info note, NOT panel defect
+    const powerSaving60 = evaluateDeviceRisks({
+      ...base,
+      apkTelemetry: makeTele({
+        choreographerPeakHz: 60,
+        displayRefreshSettingHz: 60,
+      }),
+    });
+    expect(powerSaving60.findings.some((f) => f.id === 'display-60hz-power-saving-mode')).toBe(true);
+    expect(powerSaving60.verdict).toBe('clean');
+  });
+
+  it('TASK-013: evaluates physical camera lenses + AF trigger and protects S20/S21 telephoto restriction', () => {
+    expect(isSamsungS20S21TelephotoRestricted('SM-G991B/DS')).toBe(true);
+    expect(isSamsungS20S21TelephotoRestricted('SM-G990E')).toBe(true);
+    expect(isSamsungS20S21TelephotoRestricted('SM-G988B')).toBe(true);
+    expect(isSamsungS20S21TelephotoRestricted('SM-S928B/DS')).toBe(false);
+
+    const base = createDemoReport('clean-tr-s24u');
+    // S24 Ultra missing a physical lens + AF failure -> warning
+    const s24Missing = evaluateDeviceRisks({
+      ...base,
+      apkTelemetry: makeTele({
+        physicalCameraTotalCount: 5,
+        physicalCameraOpenedCount: 3,
+        physicalCameraFailedIds: '0.4,0.5',
+        physicalCameraAfSupportedCount: 3,
+        physicalCameraAfPassedCount: 0,
+      }),
+    });
+    expect(s24Missing.findings.some((f) => f.id === 'physical-camera-lens-failed')).toBe(true);
+    expect(s24Missing.findings.some((f) => f.id === 'camera-autofocus-no-response')).toBe(true);
+
+    // S21 with 2/3 lenses open -> protected info note, NOT failure!
+    const s21Restricted = evaluateDeviceRisks({
+      ...base,
+      identity: { ...base.identity, modelCode: 'SM-G991B/DS', marketingName: 'Galaxy S21 5G' },
+      apkTelemetry: makeTele({
+        physicalCameraTotalCount: 3,
+        physicalCameraOpenedCount: 2,
+        physicalCameraFailedIds: '0.2',
+        physicalCameraAfSupportedCount: 2,
+        physicalCameraAfPassedCount: 2,
+      }),
+    });
+    expect(s21Restricted.findings.some((f) => f.id === 'camera-s20-s21-telephoto-restricted')).toBe(true);
+    expect(s21Restricted.findings.some((f) => f.id === 'physical-camera-lens-failed')).toBe(false);
+  });
+
+  it('TASK-014: evaluates speaker THD % (<5% clean, >10% distortion), stereo L/R balance (>12 dB) & multi-mic channels', () => {
+    expect(classifySpeakerThd(2.4).verdict).toBe('clean');
+    expect(classifySpeakerThd(7.5).verdict).toBe('mild');
+    expect(classifySpeakerThd(14.2).verdict).toBe('distortion');
+
+    expect(classifyStereoBalance(58, 55, 3).status).toBe('balanced');
+    expect(classifyStereoBalance(60, 44, 16).status).toBe('imbalanced');
+    expect(classifyStereoBalance(55, 10, 45).status).toBe('one_side_silent');
+
+    const base = createDemoReport('clean-tr-s24u');
+    const distorted = evaluateDeviceRisks({
+      ...base,
+      apkTelemetry: makeTele({
+        speakerThdPercent: 14.2,
+        stereoLeftDb: 62,
+        stereoRightDb: 45,
+        stereoBalanceDiffDb: 17,
+        builtinMicTotalCount: 3,
+        builtinMicPassedCount: 2,
+        builtinMicSummary: 'bottom:OK, top:OK, back:Zayıf',
+      }),
+    });
+    expect(distorted.findings.some((f) => f.id === 'speaker-thd-distortion')).toBe(true);
+    expect(distorted.findings.some((f) => f.id === 'stereo-balance-imbalance')).toBe(true);
+    expect(distorted.findings.some((f) => f.id === 'multi-mic-weak-channel')).toBe(true);
+  });
+
+  it('TASK-015: handles GNSS indoor safety, NFC UID, compass, foldable hinge, Qi, UFS 4KB IOPS, SIM lock & renders UI/PDF', () => {
+    const base = createDemoReport('clean-tr-s24u');
+    // Indoor 0 satellites is NOT a failure
+    const indoor = evaluateDeviceRisks({
+      ...base,
+      apkTelemetry: makeTele({
+        gnssPermissionGranted: true,
+        gnssVisibleSatellites: 0,
+        gnssMaxCn0DbHz: 0,
+        nfcTagDetected: true,
+        nfcTagUidHex: '04A1B2C3',
+        hasMagnetometer: true,
+        magneticFieldUt: 45.2,
+        magnetometerPassed: true,
+        hasHingeSensor: true,
+        hingeAngleDeg: 180,
+        hingeMinAngleDeg: 0,
+        hingeMaxAngleDeg: 180,
+        displayCount: 2,
+        wirelessChargingDetected: true,
+        storageRand4kIops: 950,
+      }),
+    });
+    expect(indoor.findings.some((f) => f.id === 'gnss-indoor-no-signal')).toBe(true);
+    expect(indoor.findings.some((f) => f.id === 'nfc-tag-verified')).toBe(true);
+    expect(indoor.verdict).toBe('clean');
+
+    // Abnormal compass + slow UFS 4K + SIM network locked -> critical
+    const faulty = evaluateDeviceRisks({
+      ...base,
+      apkTelemetry: makeTele({
+        hasMagnetometer: true,
+        magneticFieldUt: 2.0,
+        storageRand4kIops: 80,
+        simNetworkLocked: true,
+      }),
+    });
+    expect(faulty.findings.some((f) => f.id === 'magnetometer-abnormal')).toBe(true);
+    expect(faulty.findings.some((f) => f.id === 'storage-ufs-4k-slow')).toBe(true);
+    expect(faulty.findings.some((f) => f.id === 'sim-network-locked')).toBe(true);
+    expect(faulty.verdict).toBe('risky');
+
+    // Render verification in VerificationReportView & ReportSheet
+    const teleFull = makeTele({
+      autoStressCompleted: true,
+      oledCurrentMeasured: true,
+      oledBlackCurrentMa: 160,
+      oledWhiteCurrentMa: 420,
+      oledDeltaCurrentMa: 260,
+      physicalCameraTotalCount: 5,
+      physicalCameraOpenedCount: 5,
+      physicalCameraAfSupportedCount: 4,
+      physicalCameraAfPassedCount: 4,
+      speakerThdPercent: 2.1,
+      stereoBalanceDiffDb: 1.5,
+      gnssPermissionGranted: true,
+      gnssVisibleSatellites: 11,
+      gnssMaxCn0DbHz: 38,
+      nfcTagDetected: true,
+      nfcTagUidHex: '04A1B2C3',
+      hasMagnetometer: true,
+      magneticFieldUt: 44.8,
+      hasHingeSensor: true,
+      hingeAngleDeg: 180,
+      displayCount: 2,
+      wirelessChargingDetected: true,
+      storageRand4kIops: 820,
+    });
+    const verifyHtml = renderToStaticMarkup(
+      React.createElement(VerificationReportView, {
+        report: base,
+        physicalChecks: ALL_PASSED_CHECKS,
+        apkTelemetry: teleFull,
+        imei1: '',
+        btkStatus: 'unchecked',
+        onOpenEdevlet: () => {},
+        onOpenReportModal: () => {},
+        onGoToTests: () => {},
+      })
+    );
+    expect(verifyHtml).toContain('Derin Donanım Ölçümleri');
+    expect(verifyHtml).toContain('OLED Δ+260 mA');
+    expect(verifyHtml).toContain('THD: %2.1');
+    expect(verifyHtml).toContain('NFC Kart');
+
+    const pdfHtml = renderToStaticMarkup(
+      React.createElement(ReportSheet, {
+        report: base,
+        physicalChecks: ALL_PASSED_CHECKS,
+        expertNote: '',
+        apkTelemetry: teleFull,
+      })
+    );
+    expect(pdfHtml).toContain('Derin Ölçümler');
+    expect(pdfHtml).toContain('4KB: 820 IOPS');
   });
 });
