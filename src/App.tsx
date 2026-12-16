@@ -113,6 +113,18 @@ export const App: React.FC = () => {
     kvkk6698Accepted: true,
   });
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
+
+  useEffect(() => {
+    const onBeforePrint = () => setIsPrinting(true);
+    const onAfterPrint = () => setIsPrinting(false);
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+    };
+  }, []);
   const [usbSnapshot, setUsbSnapshot] = useState<UsbSnapshot | null>(null);
   const [pkgResult, setPkgResult] = useState<PackageScanResult | null>(null);
   const [pkgBusy, setPkgBusy] = useState(false);
@@ -184,20 +196,46 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const lastPollFingerprintRef = useRef<string>('');
+  const lastPollRunningStressRef = useRef<boolean>(false);
+
   const runPoll = useCallback(
     async (forceRefresh = false, serialOverride?: string) => {
       if (inFlightPollRef.current && !forceRefresh) return;
       inFlightPollRef.current = true;
-      setIsPolling(true);
+      if (forceRefresh) setIsPolling(true);
       try {
         const targetSerial =
           serialOverride !== undefined ? serialOverride : preferredSerialRef.current;
         const next = await pollSamsungDevice(forceRefresh, targetSerial);
-        setAdbState(next);
+
+        const nextFingerprint = [
+          next.status,
+          next.adbSerial || '',
+          next.errorMessage || '',
+          next.companionInstalled ? '1' : '0',
+          (next.availableDevices || []).map((d) => `${d.serial}:${d.state}`).join(','),
+          next.report?.id || '',
+          next.report?.score ?? '',
+          next.report?.battery?.currentLevelPercent ?? '',
+          next.report?.battery?.temperatureCelsius ?? '',
+          next.report?.battery?.currentMa ?? '',
+          next.report?.security?.hardwareAttestation?.status ?? '',
+          next.apkTelemetry?.updatedAtMs ?? '',
+          next.apkTelemetry?.autoStressProgress ?? '',
+          next.apkTelemetry?.autoStressStage ?? '',
+        ].join('|');
+
+        lastPollRunningStressRef.current = Boolean(next.apkTelemetry?.autoStressRunning);
+        const pollChanged = forceRefresh || nextFingerprint !== lastPollFingerprintRef.current;
+        if (pollChanged) {
+          lastPollFingerprintRef.current = nextFingerprint;
+          setAdbState(next);
+        }
 
         if (next.status === 'connected' && next.report) {
-          setDemoScenarioId(null);
-          setDemoReport(null);
+          setDemoScenarioId((prev) => (prev === null ? prev : null));
+          setDemoReport((prev) => (prev === null ? prev : null));
 
           const nextContextKey = `usb:${next.adbSerial || next.report.identity.serialNumber}`;
           const deviceChanged = activeContextKeyRef.current !== nextContextKey;
@@ -223,11 +261,13 @@ export const App: React.FC = () => {
             setImei2((prev) => prev || devImei2);
           }
 
-          setUsbSnapshot({
-            report: next.report,
-            apkTelemetry: next.apkTelemetry ?? null,
-            adbSerial: next.adbSerial || next.report.identity.serialNumber,
-          });
+          if (pollChanged || deviceChanged) {
+            setUsbSnapshot({
+              report: next.report,
+              apkTelemetry: next.apkTelemetry ?? null,
+              adbSerial: next.adbSerial || next.report.identity.serialNumber,
+            });
+          }
 
           // Sync APK telemetry verdicts WITHOUT clobbering user's manual desktop clicks!
           const tele = next.apkTelemetry;
@@ -265,7 +305,7 @@ export const App: React.FC = () => {
         // chosen, or the user starts a new inspection from the sidebar logo.
       } finally {
         inFlightPollRef.current = false;
-        setIsPolling(false);
+        if (forceRefresh) setIsPolling(false);
       }
     },
     [handleScanPackages]
@@ -291,7 +331,8 @@ export const App: React.FC = () => {
     const tick = async () => {
       await runPoll(false);
       if (!cancelled) {
-        timeoutId = window.setTimeout(tick, 1500);
+        const delayMs = lastPollRunningStressRef.current ? 1500 : 2500;
+        timeoutId = window.setTimeout(tick, delayMs);
       }
     };
 
@@ -886,7 +927,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {activeReport && (
+      {activeReport && (isReportModalOpen || isPrinting) && (
         <div className="print-only-container">
           <ReportSheet
             report={activeReport}

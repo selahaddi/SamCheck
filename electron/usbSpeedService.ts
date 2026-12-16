@@ -38,6 +38,11 @@ export function parseUdcSpeed(raw: string): UsbSpeedParseResult {
  * Reads host-side USB enumeration speed on Linux via `/sys/bus/usb/devices` (100% SELinux-independent).
  * On Windows/macOS returns `unknown` without spawning slow host processes so ADB polling stays snappy.
  */
+const hostUsbSpeedCache = new Map<
+  string,
+  { speed: UsbConnectionSpeed; rawSpeed: string | null; source: string | null; atMs: number }
+>();
+
 export function detectHostUsbSpeed(adbSerial: string): {
   speed: UsbConnectionSpeed;
   rawSpeed: string | null;
@@ -45,6 +50,10 @@ export function detectHostUsbSpeed(adbSerial: string): {
 } {
   if (process.platform !== 'linux' || !adbSerial) {
     return { speed: 'unknown', rawSpeed: null, source: null };
+  }
+  const cached = hostUsbSpeedCache.get(adbSerial);
+  if (cached && Date.now() - cached.atMs < 60_000) {
+    return { speed: cached.speed, rawSpeed: cached.rawSpeed, source: cached.source };
   }
   const usbRoot = '/sys/bus/usb/devices';
   try {
@@ -67,17 +76,23 @@ export function detectHostUsbSpeed(adbSerial: string): {
       const speedMbps = parseInt(speedRaw, 10);
       if (!Number.isNaN(speedMbps)) {
         if (speedMbps >= 5000) {
-          return { speed: 'usb3', rawSpeed: `${speedMbps} Mbps`, source: 'Host USB' };
+          const res = { speed: 'usb3' as const, rawSpeed: `${speedMbps} Mbps`, source: 'Host USB' };
+          hostUsbSpeedCache.set(adbSerial, { ...res, atMs: Date.now() });
+          return res;
         }
         if (speedMbps > 0 && speedMbps <= 480) {
-          return { speed: 'usb2', rawSpeed: `${speedMbps} Mbps`, source: 'Host USB' };
+          const res = { speed: 'usb2' as const, rawSpeed: `${speedMbps} Mbps`, source: 'Host USB' };
+          hostUsbSpeedCache.set(adbSerial, { ...res, atMs: Date.now() });
+          return res;
         }
       }
     }
   } catch {
     // Non-fatal: fall back to UDC reading
   }
-  return { speed: 'unknown', rawSpeed: null, source: null };
+  const miss = { speed: 'unknown' as const, rawSpeed: null, source: null };
+  hostUsbSpeedCache.set(adbSerial, { ...miss, atMs: Date.now() });
+  return miss;
 }
 
 /**

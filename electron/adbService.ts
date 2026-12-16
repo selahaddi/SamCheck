@@ -1244,6 +1244,10 @@ export function isRecentTelemetryOfDevice(raw: string, serial: string, nowMs: nu
 }
 
 async function pullLatestTelemetryFromDevice(serial: string): Promise<CompanionApkTelemetry | null> {
+  const existing = getLatestApkTelemetry(serial);
+  if (existing && Date.now() - existing.updatedAtMs < 3500) {
+    return existing;
+  }
   const rawFile = await runAdbSafe(
     ['-s', serial, 'shell', `cat ${TELEMETRY_DEVICE_PATH} 2>/dev/null || true`],
     '',
@@ -1459,7 +1463,7 @@ async function pollConnectedSamsungDeviceInternal(
     !forceRefresh &&
     cachedReport &&
     cachedReportSerial === adbSerial &&
-    nowMs - cachedAtMs < 6000
+    nowMs - cachedAtMs < 12000
   ) {
     const apkTelemetry = await pullLatestTelemetryFromDevice(adbSerial);
     cachedReport = withAttestation(cachedReport, resolveHardwareAttestation(adbSerial, apkTelemetry));
@@ -1504,11 +1508,7 @@ async function pollConnectedSamsungDeviceInternal(
     const [
       rawProps,
       rawBattery,
-      sysfsOut,
-      rawTelephony,
-      rawBluetooth,
-      rawAccounts,
-      rawDevicePolicy,
+      batchedDynamicOut,
       installedVersion,
       apkTelemetry,
     ] = await Promise.all([
@@ -1519,38 +1519,41 @@ async function pollConnectedSamsungDeviceInternal(
           '-s',
           adbSerial,
           'shell',
-          'echo "ASOC=$(cat /sys/class/power_supply/battery/fg_asoc 2>/dev/null || true)"; echo "CYCLE=$(cat /sys/class/power_supply/battery/battery_cycle 2>/dev/null || true)"; echo "CURR=$(cat /sys/class/power_supply/battery/current_now 2>/dev/null || true)"; echo "DESIGN=$(cat /sys/class/power_supply/battery/charge_full_design /sys/class/power_supply/battery/fg_fullcapnom 2>/dev/null | head -n 1 || true)"; echo "BTYPE=$(cat /sys/class/power_supply/battery/batt_type 2>/dev/null || true)"',
+          [
+            'echo "ASOC=$(cat /sys/class/power_supply/battery/fg_asoc 2>/dev/null || true)"',
+            'echo "CYCLE=$(cat /sys/class/power_supply/battery/battery_cycle 2>/dev/null || true)"',
+            'echo "CURR=$(cat /sys/class/power_supply/battery/current_now 2>/dev/null || true)"',
+            'echo "DESIGN=$(cat /sys/class/power_supply/battery/charge_full_design /sys/class/power_supply/battery/fg_fullcapnom 2>/dev/null | head -n 1 || true)"',
+            'echo "BTYPE=$(cat /sys/class/power_supply/battery/batt_type 2>/dev/null || true)"',
+            'echo "__TEL__"',
+            'dumpsys telephony.registry 2>/dev/null | grep -m4 -E "mServiceState=|mSignalStrength=" || true',
+            'echo "__BT__"',
+            'dumpsys bluetooth_manager 2>/dev/null | grep -m3 -iE "^ *enabled:|^ *state:" || true',
+            'echo "__ACC__"',
+            'dumpsys content 2>/dev/null | grep -E "^ *Accounts: [0-9]+|^ *Account .+ u[0-9]+ [A-Za-z]" | head -n 80 || true',
+            'echo "__DPM__"',
+            'dumpsys device_policy 2>/dev/null | grep -iE -A4 "Device Owner" | head -n 30 || true',
+          ].join('; '),
         ],
         ''
       ),
-      runAdbSafe([
-        '-s',
-        adbSerial,
-        'shell',
-        'dumpsys telephony.registry 2>/dev/null | grep -m4 -E "mServiceState=|mSignalStrength=" || true',
-      ]),
-      runAdbSafe([
-        '-s',
-        adbSerial,
-        'shell',
-        'dumpsys bluetooth_manager 2>/dev/null | grep -m3 -iE "^ *enabled:|^ *state:" || true',
-      ]),
-      // Account TYPES only are used (names are dropped immediately in parseSyncAccounts)
-      runAdbSafe([
-        '-s',
-        adbSerial,
-        'shell',
-        'dumpsys content 2>/dev/null | grep -E "^ *Accounts: [0-9]+|^ *Account .+ u[0-9]+ [A-Za-z]" | head -n 80 || true',
-      ]),
-      runAdbSafe([
-        '-s',
-        adbSerial,
-        'shell',
-        'dumpsys device_policy 2>/dev/null | grep -iE -A4 "Device Owner" | head -n 30 || true',
-      ]),
       getInstalledCompanionVersion(adbSerial),
       pullLatestTelemetryFromDevice(adbSerial),
     ]);
+    const dynSplit = (marker: string, nextMarker: string | null): string => {
+      const i = batchedDynamicOut.indexOf(marker);
+      if (i < 0) return '';
+      const start = i + marker.length;
+      if (!nextMarker) return batchedDynamicOut.slice(start);
+      const j = batchedDynamicOut.indexOf(nextMarker, start);
+      return j < 0 ? batchedDynamicOut.slice(start) : batchedDynamicOut.slice(start, j);
+    };
+    const telIdx = batchedDynamicOut.indexOf('__TEL__');
+    const sysfsOut = telIdx >= 0 ? batchedDynamicOut.slice(0, telIdx) : batchedDynamicOut;
+    const rawTelephony = dynSplit('__TEL__', '__BT__');
+    const rawBluetooth = dynSplit('__BT__', '__ACC__');
+    const rawAccounts = dynSplit('__ACC__', '__DPM__');
+    const rawDevicePolicy = dynSplit('__DPM__', null);
 
     const companionInstalled = installedVersion >= COMPANION_REQUIRED_VERSION;
     cachedCompanionInstalled = companionInstalled;

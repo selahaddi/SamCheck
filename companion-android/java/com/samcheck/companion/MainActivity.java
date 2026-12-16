@@ -394,9 +394,10 @@ public class MainActivity extends Activity implements SensorEventListener {
             tvMicStatus, tvKeysVibStatus, tvCameraStatus, tvBodySealStatus;
     private ProgressBar stressProgressBar, micProgressBar;
 
-    // Choreographer FPS Measurement
+    // Choreographer FPS Measurement (samples for 3 seconds on resume, then stops to avoid 120 FPS redraw lag!)
     private int frameCounter = 0;
     private long lastFpsNs = 0L;
+    private long fpsMeasureUntilMs = 0L;
     private boolean running = false;
 
     private final Choreographer.FrameCallback frameCallback = new Choreographer.FrameCallback() {
@@ -407,19 +408,22 @@ public class MainActivity extends Activity implements SensorEventListener {
             frameCounter++;
             long diff = frameTimeNanos - lastFpsNs;
             if (diff >= 1_000_000_000L) {
-                liveChoreographerHz = Math.round((frameCounter * 1_000_000_000f) / diff);
+                int measured = Math.round((frameCounter * 1_000_000_000f) / diff);
+                boolean changed = (measured != liveChoreographerHz);
+                liveChoreographerHz = measured;
                 if (liveChoreographerHz > choreographerPeakHz) {
                     choreographerPeakHz = liveChoreographerHz;
                 }
                 frameCounter = 0;
                 lastFpsNs = frameTimeNanos;
-                refreshDashboardLabels();
-                scheduleTelemetrySync(false);
+                if (changed) {
+                    refreshDashboardLabels();
+                    scheduleTelemetrySync(false);
+                }
             }
-            if (rootContainer != null) {
-                rootContainer.postInvalidateOnAnimation();
+            if (System.currentTimeMillis() < fpsMeasureUntilMs) {
+                Choreographer.getInstance().postFrameCallback(this);
             }
-            Choreographer.getInstance().postFrameCallback(this);
         }
     };
 
@@ -1144,6 +1148,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         running = true;
         lastFpsNs = 0L;
         frameCounter = 0;
+        fpsMeasureUntilMs = System.currentTimeMillis() + 3500L;
         Choreographer.getInstance().postFrameCallback(frameCallback);
         registerHardwareSensors();
         startGnssProbe();

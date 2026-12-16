@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   BtkVerificationStatus,
   CompanionApkTelemetry,
@@ -39,7 +39,7 @@ export function formatTurkishDateTime(iso: string): string {
   }
 }
 
-export const ReportSheet: React.FC<ReportSheetProps> = ({
+export const ReportSheet: React.FC<ReportSheetProps> = React.memo(({
   report,
   physicalChecks,
   expertNote,
@@ -56,17 +56,31 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
   const dh = report.displayHardware;
   const displayImei1 = (imei1 || report.identity.imei1 || '').trim();
   const displayImei2 = (imei2 || report.identity.imei2 || '').trim();
-  const qr = buildReportVerificationQr({
-    reportId: report.id,
-    modelCode: report.identity.modelCode,
-    serialNumber: report.identity.serialNumber,
-    imei1: displayImei1,
-    score: report.score,
-    verdict: report.verdict,
-    inspectedAtIso: report.inspectedAtIso,
-    template: templateMode,
-    cosmeticGrade: cosmeticAssessment?.grade,
-  });
+  const qr = useMemo(
+    () =>
+      buildReportVerificationQr({
+        reportId: report.id,
+        modelCode: report.identity.modelCode,
+        serialNumber: report.identity.serialNumber,
+        imei1: displayImei1,
+        score: report.score,
+        verdict: report.verdict,
+        inspectedAtIso: report.inspectedAtIso,
+        template: templateMode,
+        cosmeticGrade: cosmeticAssessment?.grade,
+      }),
+    [
+      report.id,
+      report.identity.modelCode,
+      report.identity.serialNumber,
+      displayImei1,
+      report.score,
+      report.verdict,
+      report.inspectedAtIso,
+      templateMode,
+      cosmeticAssessment?.grade,
+    ]
+  );
 
   if (templateMode === 'wipe_cert') {
     const postWipe = evaluatePostWipeVerification({
@@ -842,4 +856,4 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
       </footer>
     </article>
   );
-};
+});

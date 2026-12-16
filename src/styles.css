@@ -155,8 +155,7 @@ body {
   justify-content: space-between;
   gap: 1rem;
   padding: 0.85rem 1.75rem;
-  background: rgba(11, 15, 23, 0.88);
-  backdrop-filter: blur(12px);
+  background: rgba(11, 15, 23, 0.97);
   border-bottom: 1px solid var(--border-subtle);
 }
 
