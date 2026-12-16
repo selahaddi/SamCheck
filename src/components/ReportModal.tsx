@@ -3,8 +3,11 @@ import { Check, Download, FileText, Printer, X } from 'lucide-react';
 import {
   BtkVerificationStatus,
   CompanionApkTelemetry,
+  CosmeticAssessment,
   DeviceInspectionReport,
   PhysicalCheckItem,
+  ReportTemplateMode,
+  YubisComplianceData,
 } from '../shared/types';
 import { ReportSheet } from './ReportSheet';
 import { savePdfReport, triggerPrintReport } from '../lib/bridge';
@@ -19,7 +22,21 @@ interface ReportModalProps {
   imei1?: string;
   imei2?: string;
   btkStatus?: BtkVerificationStatus;
+  cosmeticAssessment?: CosmeticAssessment | null;
+  templateMode?: ReportTemplateMode;
+  onChangeTemplateMode?: (mode: ReportTemplateMode) => void;
+  yubisData?: YubisComplianceData;
+  onChangeYubisData?: (next: YubisComplianceData) => void;
+  thirdPartyAppCount?: number | null;
 }
+
+const DEFAULT_YUBIS_DATA: YubisComplianceData = {
+  edevletWhitelistChecked: false,
+  oneYearNetworkTrafficChecked: false,
+  activeSimCallTested: false,
+  replacedPartsDeclaration: '',
+  kvkk6698Accepted: true,
+};
 
 export const ReportModal: React.FC<ReportModalProps> = ({
   isOpen,
@@ -31,11 +48,39 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   imei1 = '',
   imei2 = '',
   btkStatus = 'unchecked',
+  cosmeticAssessment = null,
+  templateMode = 'standard',
+  onChangeTemplateMode,
+  yubisData = DEFAULT_YUBIS_DATA,
+  onChangeYubisData,
+  thirdPartyAppCount = null,
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [localTemplate, setLocalTemplate] = useState<ReportTemplateMode>(templateMode);
+  const [localYubis, setLocalYubis] = useState<YubisComplianceData>(yubisData);
+
+  useEffect(() => {
+    setLocalTemplate(templateMode);
+  }, [templateMode]);
+
+  useEffect(() => {
+    setLocalYubis(yubisData);
+  }, [yubisData]);
+
+  const activeTemplate = onChangeTemplateMode ? templateMode : localTemplate;
+  const setTemplate = (next: ReportTemplateMode) => {
+    setLocalTemplate(next);
+    onChangeTemplateMode?.(next);
+  };
+  const activeYubis = onChangeYubisData ? yubisData : localYubis;
+  const updateYubis = (patch: Partial<YubisComplianceData>) => {
+    const next = { ...activeYubis, ...patch };
+    setLocalYubis(next);
+    onChangeYubisData?.(next);
+  };
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -94,14 +139,23 @@ export const ReportModal: React.FC<ReportModalProps> = ({
     setFeedback(null);
     const dateSlug = report.inspectedAtIso.slice(0, 10);
     const modelSlug = report.identity.modelCode.replace(/[^a-zA-Z0-9-]/g, '');
-    const suggested = `SamCheck-Rapor-${modelSlug}-${dateSlug}.pdf`;
+    const prefix =
+      activeTemplate === 'wipe_cert'
+        ? 'SamCheck-Veri-Silme-Sertifikasi'
+        : activeTemplate === 'yubis'
+        ? 'SamCheck-YUBIS-TS13906'
+        : 'SamCheck-Rapor';
+    const suggested = `${prefix}-${modelSlug}-${dateSlug}.pdf`;
     const reportJson = JSON.stringify(
       {
-        format: 'samcheck-report/1',
+        format: 'samcheck-report/2',
+        templateMode: activeTemplate,
         exportedAtIso: new Date().toISOString(),
         report,
         physicalChecks,
         expertNote,
+        cosmeticAssessment: cosmeticAssessment ?? null,
+        yubisData: activeTemplate === 'yubis' ? activeYubis : null,
         apkTelemetry: apkTelemetry ?? null,
         imei1,
         imei2,
@@ -173,6 +227,89 @@ export const ReportModal: React.FC<ReportModalProps> = ({
         </div>
       )}
 
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: 8,
+          padding: '8px 18px',
+          borderBottom: '1px solid rgba(148,163,184,0.2)',
+          background: 'rgba(15,23,42,0.55)',
+        }}
+      >
+        <span style={{ fontSize: 12.5, opacity: 0.8 }}>Rapor Şablonu:</span>
+        {([
+          ['standard', 'Standart Alıcı-Satıcı'],
+          ['yubis', 'Kurumsal / YÜBİS (TS 13906)'],
+          ['wipe_cert', 'Veri Silme Sertifikası (NIST)'],
+        ] as const).map(([val, lbl]) => (
+          <button
+            key={val}
+            type="button"
+            className={`btn btn-sm ${activeTemplate === val ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => setTemplate(val)}
+          >
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      {activeTemplate === 'yubis' && (
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 12,
+            padding: '10px 18px',
+            borderBottom: '1px solid rgba(148,163,184,0.2)',
+            background: 'rgba(30,41,59,0.55)',
+            fontSize: 12.5,
+          }}
+        >
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <input
+              type="checkbox"
+              checked={activeYubis.edevletWhitelistChecked}
+              onChange={(e) => updateYubis({ edevletWhitelistChecked: e.target.checked })}
+            />
+            e-Devlet Beyaz Liste Teyidi
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <input
+              type="checkbox"
+              checked={activeYubis.oneYearNetworkTrafficChecked}
+              onChange={(e) => updateYubis({ oneYearNetworkTrafficChecked: e.target.checked })}
+            />
+            Son 1 Yıl Kullanım Trafiği
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <input
+              type="checkbox"
+              checked={activeYubis.activeSimCallTested}
+              onChange={(e) => updateYubis({ activeSimCallTested: e.target.checked })}
+            />
+            Aktif SIM Test Çağrısı
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <input
+              type="checkbox"
+              checked={activeYubis.kvkk6698Accepted}
+              onChange={(e) => updateYubis({ kvkk6698Accepted: e.target.checked })}
+            />
+            KVKK 6698 Gizlilik Beyanı
+          </label>
+          <input
+            type="text"
+            placeholder="Değişen parça beyanı (örn. Orijinal pil)"
+            value={activeYubis.replacedPartsDeclaration}
+            onChange={(e) => updateYubis({ replacedPartsDeclaration: e.target.value })}
+            style={{ minWidth: 220, padding: '4px 8px', borderRadius: 6, border: '1px solid #475569', background: '#0f172a', color: '#f8fafc', fontSize: 12.5 }}
+          />
+        </div>
+      )}
+
       <div className="report-dialog-scroll">
         <div className="report-light-surface">
           <ReportSheet
@@ -183,6 +320,10 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             imei1={imei1}
             imei2={imei2}
             btkStatus={btkStatus}
+            cosmeticAssessment={cosmeticAssessment}
+            templateMode={activeTemplate}
+            yubisData={activeYubis}
+            thirdPartyAppCount={thirdPartyAppCount}
           />
         </div>
       </div>

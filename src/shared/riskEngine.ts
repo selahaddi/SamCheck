@@ -25,6 +25,7 @@ import {
   evaluateOledCurrentDelta,
   isSamsungS20S21TelephotoRestricted,
 } from './audioMetrics';
+import { evaluateTurkeyBtkCrossCheck, TURKEY_REGULATIONS_2026 } from './turkeyRegulations';
 
 export const EDEVLET_IMEI_URL = 'https://www.turkiye.gov.tr/imei-sorgulama';
 
@@ -426,19 +427,11 @@ export function evaluateDeviceRisks(params: {
     findings.push({
       id: 'btk-imei-unregistered',
       severity: 'warning',
-      title: 'BTK / e-Devlet: Kayıt Dışı IMEI (Şebeke Kapanma Riski)',
-      description:
-        'e-Devlet sorgusunda cihazın kayıt dışı olduğu doğrulandı. Kayıtsız cihazlar yıl içinde yalnızca sınırlı süre şebeke alır; yüksek IMEI kayıt harcı gerektirir.',
+      title: `BTK / e-Devlet: Kayıt Dışı IMEI (${TURKEY_REGULATIONS_2026.imeiRegistrationFeeFormatted} Harç Gerekir)`,
+      description: `e-Devlet sorgusunda cihazın kayıt dışı olduğu doğrulandı. Kayıtsız cihazlar her IMEI yuvasında yılda en fazla ${TURKEY_REGULATIONS_2026.unregisteredUsageDaysPerImei} gün şebeke alır; yurda girişten itibaren ${TURKEY_REGULATIONS_2026.passportRegistrationDeadlineDays} gün içinde ${TURKEY_REGULATIONS_2026.imeiRegistrationFeeFormatted} IMEI kayıt harcı ödenmezse kapatılır.`,
     });
   } else if (btkStatus === 'registered_passport') {
     score -= 8;
-    findings.push({
-      id: 'btk-imei-passport',
-      severity: 'warning',
-      title: 'BTK / e-Devlet: Yolcu Beraberi (Pasaport) Kayıtlı IMEI',
-      description:
-        'Pasaport kayıtlı cihazlar kayıt tarihinden itibaren 3 takvim yılı boyunca yalnızca pasaport sahibinin kendi adına kayıtlı SIM kartlarıyla şebeke alır. Başka kişinin hattıyla çalışmaz!',
-    });
   } else if (btkStatus === 'registered_tr') {
     findings.push({
       id: 'btk-imei-verified-tr',
@@ -447,6 +440,19 @@ export function evaluateDeviceRisks(params: {
       description:
         'e-Devlet sorgusunda cihazın IMEI numarasının ithalat yoluyla resmi kayıtlı olduğu kullanıcı tarafından teyit edildi.',
     });
+  }
+
+  // 2d. Faz 4 (TASK-016) — 2026 Turkey BTK 3-year passport SIM lock & TUR CSC mismatch cross-check
+  const trBtkCross = evaluateTurkeyBtkCrossCheck({
+    btkStatus,
+    cscCode: identity.cscCode,
+    activatedCscCode: identity.activatedCscCode,
+    origin: identity.origin,
+  });
+  score -= trBtkCross.scorePenalty;
+  for (const f of trBtkCross.findings) {
+    if (f.id === 'btk-unregistered-2026-cost') continue; // already merged above
+    findings.push(f);
   }
 
   // 3. Knox Warranty Bit (0x1 / unreadable) & Knox Guard / MDM Lock

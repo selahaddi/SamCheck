@@ -2,10 +2,16 @@ import React from 'react';
 import {
   BtkVerificationStatus,
   CompanionApkTelemetry,
+  CosmeticAssessment,
   DeviceInspectionReport,
   PhysicalCheckItem,
+  ReportTemplateMode,
+  YubisComplianceData,
 } from '../shared/types';
 import { BTK_STATUS_LABELS } from '../shared/riskEngine';
+import { buildReportVerificationQr } from '../shared/offlineQrSvg';
+import { evaluatePostWipeVerification } from '../shared/dataWipeCert';
+import { TURKEY_REGULATIONS_2026 } from '../shared/turkeyRegulations';
 
 interface ReportSheetProps {
   report: DeviceInspectionReport;
@@ -15,6 +21,10 @@ interface ReportSheetProps {
   imei1?: string;
   imei2?: string;
   btkStatus?: BtkVerificationStatus;
+  cosmeticAssessment?: CosmeticAssessment | null;
+  templateMode?: ReportTemplateMode;
+  yubisData?: YubisComplianceData | null;
+  thirdPartyAppCount?: number | null;
 }
 
 export function formatTurkishDateTime(iso: string): string {
@@ -37,11 +47,133 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
   imei1 = '',
   imei2 = '',
   btkStatus = 'unchecked',
+  cosmeticAssessment = null,
+  templateMode = 'standard',
+  yubisData = null,
+  thirdPartyAppCount = null,
 }) => {
   const checkedPhysical = physicalChecks.filter((item) => item.status !== 'unchecked');
   const dh = report.displayHardware;
   const displayImei1 = (imei1 || report.identity.imei1 || '').trim();
   const displayImei2 = (imei2 || report.identity.imei2 || '').trim();
+  const qr = buildReportVerificationQr({
+    reportId: report.id,
+    modelCode: report.identity.modelCode,
+    serialNumber: report.identity.serialNumber,
+    imei1: displayImei1,
+    score: report.score,
+    verdict: report.verdict,
+    inspectedAtIso: report.inspectedAtIso,
+    template: templateMode,
+    cosmeticGrade: cosmeticAssessment?.grade,
+  });
+
+  if (templateMode === 'wipe_cert') {
+    const postWipe = evaluatePostWipeVerification({
+      security: report.security,
+      accounts: report.accounts,
+      privacyAudit: report.privacyAudit,
+      stability: report.stability,
+      thirdPartyAppCount: thirdPartyAppCount ?? report.security.thirdPartyAppCount ?? null,
+    });
+    return (
+      <article className="report-paper" aria-label="SamCheck NIST SP 800-88 Veri Silme Sertifikası">
+        <header className="report-header">
+          <div className="report-brand">
+            <div className="report-logo-mark">SC</div>
+            <div>
+              <h1>VERİ SİLME VE CİHAZ ARINDIRMA SERTİFİKASI</h1>
+              <p>{postWipe.standardReference} • Satış Öncesi Doğrulanmış Fabrika Sıfırlaması Belgesi</p>
+            </div>
+          </div>
+          <div className="report-meta">
+            <div>
+              <span>Sertifika No:</span>
+              <strong>{report.id}-WIPE</strong>
+            </div>
+            <div>
+              <span>Tarih / Saat:</span>
+              <strong>{formatTurkishDateTime(report.inspectedAtIso)}</strong>
+            </div>
+          </div>
+        </header>
+
+        <section className={`report-verdict-box ${postWipe.verified ? 'report-verdict-clean' : 'report-verdict-attention'}`}>
+          <div>
+            <span className="report-verdict-eyebrow">SİLME DOĞRULAMA SONUCU</span>
+            <h2>{postWipe.verified ? 'VERİ SİLME DOĞRULANDI (TEMİZ)' : 'DOĞRULAMA EKSİK — KONTROL GEREKİR'}</h2>
+            <p>{postWipe.summary}</p>
+          </div>
+          <div className="report-score-box">
+            <span>Standart</span>
+            <strong style={{ fontSize: 15 }}>{postWipe.verified ? 'PURGE ✓' : 'BEKLİYOR'}</strong>
+          </div>
+        </section>
+
+        <section className="report-box report-full-box">
+          <h3>1. Arındırılan Cihaz Bilgileri ve Yöntem</h3>
+          <dl className="report-dl">
+            <div>
+              <dt>Model</dt>
+              <dd>{report.identity.marketingName} ({report.identity.modelCode})</dd>
+            </div>
+            <div>
+              <dt>Seri Numarası</dt>
+              <dd className="mono">{report.identity.serialNumber}</dd>
+            </div>
+            <div>
+              <dt>IMEI 1</dt>
+              <dd className="mono">{displayImei1 || 'Belirtilmedi'}</dd>
+            </div>
+            <div>
+              <dt>Uygulanan Yöntem</dt>
+              <dd><strong>{postWipe.methodLabel}</strong></dd>
+            </div>
+          </dl>
+        </section>
+
+        <section className="report-box report-full-box">
+          <h3>2. Sıfırlama Sonrası Doğrulama Kontrolleri</h3>
+          <ul className="report-findings-list">
+            {postWipe.checks.map((chk) => (
+              <li key={chk.id} className={`report-finding-item ${chk.passed ? 'rf-good' : 'rf-warning'}`}>
+                <strong>{chk.passed ? '✓ ' : '⚠ '}{chk.label}:</strong> <span>{chk.detail}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <footer className="report-footer">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+            <p style={{ margin: 0 }}>
+              Bu sertifika SamCheck tarafından {postWipe.standardReference} ilkelerine göre cihazın
+              şifreleme, hesap, profil ve uygulama kayıtları okunarak çevrimdışı oluşturulmuştur.
+              <br />
+              <strong>SHA-256 Doğrulama Özeti:</strong> <span className="mono">{qr.shortHash}</span>
+            </p>
+            <div style={{ textAlign: 'center', flexShrink: 0 }}>
+              <svg
+                width={76}
+                height={76}
+                viewBox={qr.svg.viewBox}
+                role="img"
+                aria-label={`Çevrimdışı QR Doğrulama Kodu ${qr.shortHash}`}
+                style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: 4, display: 'block' }}
+              >
+                <rect width="100%" height="100%" fill="#ffffff" />
+                <path d={qr.svg.pathD} fill="#0f172a" />
+              </svg>
+              <span className="mono" style={{ fontSize: 9, color: '#475569' }}>{qr.shortHash}</span>
+            </div>
+          </div>
+          <div className="report-signatures">
+            <div>Teslim Eden / İşlemi Yapan İmza</div>
+            <div>Teslim Alan / Alıcı İmza</div>
+          </div>
+        </footer>
+      </article>
+    );
+  }
   const kgUpper = (report.security.knoxGuardState || '').trim().toUpperCase();
   const isKgRisky =
     kgUpper === 'LOCKED' ||
@@ -63,8 +195,16 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
         <div className="report-brand">
           <div className="report-logo-mark">SC</div>
           <div>
-            <h1>SAMCHECK CİHAZ EKSPERTİZ RAPORU</h1>
-            <p>Samsung İkinci El Yazılım, Ekran Orijinalliği, Menşei ve Batarya Analiz Belgesi</p>
+            <h1>
+              {templateMode === 'yubis'
+                ? 'SAMCHECK KURUMSAL / YÜBİS (TS 13906) EKSPERTİZ RAPORU'
+                : 'SAMCHECK CİHAZ EKSPERTİZ RAPORU'}
+            </h1>
+            <p>
+              {templateMode === 'yubis'
+                ? `${TURKEY_REGULATIONS_2026.yubisEffectiveDateLabel} Yenilenmiş Ürünler Yönetmeliği (YÜBİS / TS 13906) Uyumlu Ekspertiz Belgesi`
+                : 'Samsung İkinci El Yazılım, Ekran Orijinalliği, Menşei ve Batarya Analiz Belgesi'}
+            </p>
           </div>
         </div>
         <div className="report-meta">
@@ -160,6 +300,19 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
                 {BTK_STATUS_LABELS[btkStatus]}
               </dd>
             </div>
+            {cosmeticAssessment && (
+              <div>
+                <dt>Kozmetik Sınıf (CTIA V5.1) &amp; LDI</dt>
+                <dd className={cosmeticAssessment.grade === 'D' ? 'r-bad' : cosmeticAssessment.grade === 'A+' || cosmeticAssessment.grade === 'A' ? 'r-good' : ''}>
+                  <strong>Sınıf {cosmeticAssessment.grade}</strong> • LDI:{' '}
+                  {cosmeticAssessment.simTrayLdi === 'pink_red_triggered'
+                    ? 'PEMBE/KIRMIZI (SIVI TEMASI!)'
+                    : cosmeticAssessment.simTrayLdi === 'white_dry'
+                    ? 'Beyaz (Kuru)'
+                    : 'Bakılmadı'}
+                </dd>
+              </div>
+            )}
           </dl>
         </section>
 
@@ -603,13 +756,85 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
         </section>
       )}
 
+      {/* YÜBİS / TS 13906 Corporate Compliance Section (TASK-018) */}
+      {templateMode === 'yubis' && (
+        <section className="report-box report-full-box">
+          <h3>7. 1 Ağustos 2026 YÜBİS / TS 13906 Kurumsal Uyumluluk &amp; KVKK (6698) Beyanı</h3>
+          <dl className="report-dl">
+            <div>
+              <dt>e-Devlet Beyaz Liste / IMEI Teyidi</dt>
+              <dd className={yubisData?.edevletWhitelistChecked ? 'r-good' : 'r-muted'}>
+                {yubisData?.edevletWhitelistChecked ? 'Doğrulandı ✓' : 'İşaretlenmedi'}
+              </dd>
+            </div>
+            <div>
+              <dt>Son 1 Yıl Şebeke Kullanım Trafiği</dt>
+              <dd className={yubisData?.oneYearNetworkTrafficChecked ? 'r-good' : 'r-muted'}>
+                {yubisData?.oneYearNetworkTrafficChecked ? 'Teyit Edildi ✓' : 'İşaretlenmedi'}
+              </dd>
+            </div>
+            <div>
+              <dt>Aktif SIM Kart ile Test Çağrısı</dt>
+              <dd className={yubisData?.activeSimCallTested ? 'r-good' : 'r-muted'}>
+                {yubisData?.activeSimCallTested ? 'Başarılı ✓' : 'İşaretlenmedi'}
+              </dd>
+            </div>
+            <div>
+              <dt>CTIA V5.1 Kozmetik Sınıf &amp; LDI</dt>
+              <dd>
+                {cosmeticAssessment
+                  ? `${cosmeticAssessment.gradeSummary} (LDI: ${
+                      cosmeticAssessment.simTrayLdi === 'pink_red_triggered'
+                        ? 'Tetiklenmiş!'
+                        : cosmeticAssessment.simTrayLdi === 'white_dry'
+                        ? 'Beyaz/Kuru'
+                        : 'Bakılmadı'
+                    })`
+                  : 'Standart'}
+              </dd>
+            </div>
+            <div>
+              <dt>Değişen / Yenilenen Parça Beyanı</dt>
+              <dd>{yubisData?.replacedPartsDeclaration?.trim() || 'Değişen parça bildirilmedi'}</dd>
+            </div>
+            <div>
+              <dt>KVKK (6698 Sayılı Kanun) Beyanı</dt>
+              <dd className={yubisData?.kvkk6698Accepted ? 'r-good' : 'r-muted'}>
+                {yubisData?.kvkk6698Accepted
+                  ? '6698 sayılı KVKK kapsamında önceki kullanıcı verilerinin silindiği ve kişisel veri aktarılmadığı beyan edilmiştir ✓'
+                  : 'KVKK 6698 onayı bekleniyor'}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      )}
+
       <footer className="report-footer">
-        <p>
-          Bu rapor SamCheck Masaüstü Ekspertiz Yazılımı tarafından cihazın anlık sistem kayıtları
-          okunarak oluşturulmuştur. Alım-satım öncesinde cihazda <strong>*#06#</strong> tuşlayarak
-          görünen IMEI numarasını <strong>turkiye.gov.tr/imei-sorgulama</strong> adresinden
-          doğrulamanız önerilir.
-        </p>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+          <p style={{ margin: 0 }}>
+            Bu rapor SamCheck Masaüstü Ekspertiz Yazılımı tarafından cihazın anlık sistem kayıtları
+            okunarak çevrimdışı oluşturulmuştur. Alım-satım öncesinde cihazda <strong>*#06#</strong> tuşlayarak
+            görünen IMEI numarasını <strong>turkiye.gov.tr/imei-sorgulama</strong> adresinden
+            doğrulamanız önerilir.
+            <br />
+            <strong>Çevrimdışı Bütünlük Özeti (SHA-256):</strong>{' '}
+            <span className="mono">{qr.shortHash}</span>
+          </p>
+          <div style={{ textAlign: 'center', flexShrink: 0 }}>
+            <svg
+              width={76}
+              height={76}
+              viewBox={qr.svg.viewBox}
+              role="img"
+              aria-label={`Çevrimdışı QR Doğrulama Kodu ${qr.shortHash}`}
+              style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: 4, display: 'block' }}
+            >
+              <rect width="100%" height="100%" fill="#ffffff" />
+              <path d={qr.svg.pathD} fill="#0f172a" />
+            </svg>
+            <span className="mono" style={{ fontSize: 9, color: '#475569' }}>{qr.shortHash}</span>
+          </div>
+        </div>
         <div className="report-signatures">
           <div>Satıcı / Teslim Eden İmza</div>
           <div>Alıcı / Kontrol Eden İmza</div>

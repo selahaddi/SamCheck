@@ -1857,13 +1857,19 @@ async function pollConnectedSamsungDeviceInternal(
       else if (t.startsWith('FMM_UNLOCK=')) rawFmmUnlock = t.slice(11);
       else if (t.startsWith('FMM_COMM=')) rawFmmCommunity = t.slice(9);
     }
+    const rawThirdPartyPkgs = pkgsMatch ? pkgsMatch[1] : '';
+    const thirdPartyAppCount = rawThirdPartyPkgs
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith('package:') && !l.startsWith(`package:${COMPANION_PACKAGE}`))
+      .length;
     const privacyAudit = parsePrivacyAuditOutput({
       rawAccessibility,
       rawNotificationListeners,
       rawDevicePolicy: adminMatch ? adminMatch[1] : '',
       rawAlwaysOnVpn,
       rawUsers: usersMatch ? usersMatch[1] : '',
-      rawThirdPartyInstallers: pkgsMatch ? pkgsMatch[1] : '',
+      rawThirdPartyInstallers: rawThirdPartyPkgs,
       rawAdbWifi,
       rawFmmUnlock,
       rawFmmCommunity,
@@ -1914,6 +1920,8 @@ async function pollConnectedSamsungDeviceInternal(
         knoxGuardState,
         mdmOwnerDetected,
         vbmetaUnlocked,
+        cryptoState: (props['ro.crypto.state'] || '').trim() || null,
+        thirdPartyAppCount: pkgsMatch ? thirdPartyAppCount : null,
         hardwareAttestation: resolveHardwareAttestation(adbSerial, apkTelemetry),
       },
       battery: {

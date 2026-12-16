@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import crypto from 'node:crypto';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BatteryDetailsView } from '../components/BatteryDetailsView';
@@ -70,6 +71,10 @@ import {
   evaluateOledCurrentDelta,
   isSamsungS20S21TelephotoRestricted,
 } from '../shared/audioMetrics';
+import { evaluateTurkeyBtkCrossCheck, TURKEY_REGULATIONS_2026 } from '../shared/turkeyRegulations';
+import { computeCtiaCosmeticGrade } from '../shared/cosmeticGrading';
+import { buildReportVerificationQr, generateQrMatrix, sha256HexSync } from '../shared/offlineQrSvg';
+import { evaluatePostWipeVerification, evaluatePreWipeReadiness } from '../shared/dataWipeCert';
 
 const ALL_PASSED_CHECKS = DEFAULT_PHYSICAL_CHECKS.map((item) => ({ ...item, status: 'pass' as const }));
 
@@ -1853,5 +1858,223 @@ describe('Faz 3 (v3.6.0): OLED current delta, physical camera lenses + AF, speak
     );
     expect(pdfHtml).toContain('Derin Ölçümler');
     expect(pdfHtml).toContain('4KB: 820 IOPS');
+  });
+});
+
+describe('Faz 4 (v4.0.0): 2026 Turkey BTK/Warranty, CTIA V5.1 Cosmetic/LDI, YUBIS/TS 13906 Offline QR SHA-256 & NIST SP 800-88 Wipe Cert', () => {
+  it('TASK-016: defines 2026 BTK constants (54.258 TL, 120d, 365d, 3y), flags passport 3y lock & TUR CSC mismatch, and renders Samsung TR warranty shortcut', () => {
+    expect(TURKEY_REGULATIONS_2026.imeiRegistrationFeeTl).toBe(54258);
+    expect(TURKEY_REGULATIONS_2026.unregisteredUsageDaysPerImei).toBe(120);
+    expect(TURKEY_REGULATIONS_2026.passportRegistrationDeadlineDays).toBe(365);
+    expect(TURKEY_REGULATIONS_2026.passportSimLockCalendarYears).toBe(3);
+
+    const passportCross = evaluateTurkeyBtkCrossCheck({
+      btkStatus: 'registered_passport',
+      cscCode: 'TUR',
+      origin: 'TR_OFFICIAL',
+    });
+    expect(passportCross.findings.some((f) => f.id === 'btk-passport-3year-lock')).toBe(true);
+    expect(passportCross.findings.some((f) => f.id === 'btk-tur-csc-mismatch')).toBe(true);
+
+    const base = createDemoReport('clean-tr-s24u');
+    const evalPassportTur = evaluateDeviceRisks({
+      ...base,
+      btkStatus: 'registered_passport',
+    });
+    expect(evalPassportTur.findings.some((f) => f.id === 'btk-passport-3year-lock')).toBe(true);
+    expect(evalPassportTur.findings.some((f) => f.id === 'btk-tur-csc-mismatch')).toBe(true);
+    expect(evalPassportTur.verdict).toBe('risky');
+
+    const toolboxHtml = renderToStaticMarkup(
+      React.createElement(ToolboxView, {
+        report: base,
+        imei1: '',
+        imei2: '',
+        btkStatus: 'unchecked',
+        onUpdateImei1: () => {},
+        onUpdateImei2: () => {},
+        onUpdateBtkStatus: () => {},
+        pkgResult: null,
+        pkgBusy: false,
+        onScanPackages: () => {},
+      })
+    );
+    expect(toolboxHtml).toContain('Samsung Türkiye Garanti Sorgula');
+    expect(toolboxHtml).toContain('54.258 TL');
+  });
+
+  it('TASK-017: computes CTIA V5.1 cosmetic grades (A+/A/B/C/D), downgrades on triggered LDI or FRP/MDM lock & renders in Checklist + PDF', () => {
+    expect(
+      computeCtiaCosmeticGrade({
+        screenGlass: 'mint',
+        bodyFrame: 'mint',
+        cameraGlass: 'mint',
+        simTrayLdi: 'white_dry',
+      }).grade
+    ).toBe('A+');
+
+    expect(
+      computeCtiaCosmeticGrade({
+        screenGlass: 'light_scratches',
+        bodyFrame: 'minor_wear',
+        cameraGlass: 'mint',
+        simTrayLdi: 'white_dry',
+      }).grade
+    ).toBe('B');
+
+    // Triggered pink/red SIM tray LDI -> Grade D
+    const ldiWet = computeCtiaCosmeticGrade({
+      screenGlass: 'mint',
+      bodyFrame: 'mint',
+      cameraGlass: 'mint',
+      simTrayLdi: 'pink_red_triggered',
+    });
+    expect(ldiWet.grade).toBe('D');
+    expect(ldiWet.downgradeReasons.some((r) => r.includes('LDI'))).toBe(true);
+
+    // Active FRP/MDM lock downgrades mint device to at most Grade C
+    const frpLocked = computeCtiaCosmeticGrade(
+      { screenGlass: 'mint', bodyFrame: 'mint', cameraGlass: 'mint', simTrayLdi: 'white_dry' },
+      { hasFrpOrMdmLock: true }
+    );
+    expect(frpLocked.grade).toBe('C');
+
+    const base = createDemoReport('clean-tr-s24u');
+    const checklistHtml = renderToStaticMarkup(
+      React.createElement(PhysicalChecklist, {
+        items: ALL_PASSED_CHECKS,
+        expertNote: '',
+        isDemo: false,
+        hasBarometer: true,
+        cosmeticAssessment: ldiWet,
+        onUpdateStatus: () => {},
+        onUpdateNote: () => {},
+        onReset: () => {},
+        onRefreshDevice: () => {},
+      })
+    );
+    expect(checklistHtml).toContain('Kozmetik Durum (CTIA V5.1)');
+    expect(checklistHtml).toContain('Sınıf: D');
+  });
+
+  it('TASK-018: computes exact FIPS 180-4 SHA-256, generates offline ISO 18004 QR SVG, and renders YUBIS / TS 13906 PDF template', () => {
+    // Verify pure TS sha256HexSync matches Node crypto SHA-256 bit-for-bit
+    const sample = 'SAMCHECK|ID=SC-TEST|M=SM-S928B|SC=96|V=clean';
+    const expectedSha = crypto.createHash('sha256').update(sample, 'utf8').digest('hex');
+    expect(sha256HexSync(sample)).toBe(expectedSha);
+
+    const qrMat = generateQrMatrix(sample);
+    expect(qrMat.version).toBeGreaterThanOrEqual(2);
+    expect(qrMat.size).toBe(17 + qrMat.version * 4);
+
+    const qrRes = buildReportVerificationQr({
+      reportId: 'SC-2026-001',
+      modelCode: 'SM-S928B/DS',
+      serialNumber: 'R5CX614TR9K',
+      imei1: '350016041234561',
+      score: 96,
+      verdict: 'clean',
+      inspectedAtIso: '2026-12-16T17:00:00Z',
+      template: 'yubis',
+      cosmeticGrade: 'A+',
+    });
+    expect(qrRes.sha256).toHaveLength(64);
+    expect(qrRes.svg.pathD.length).toBeGreaterThan(200);
+
+    const base = createDemoReport('clean-tr-s24u');
+    const yubisPdf = renderToStaticMarkup(
+      React.createElement(ReportSheet, {
+        report: base,
+        physicalChecks: ALL_PASSED_CHECKS,
+        expertNote: '',
+        templateMode: 'yubis',
+        cosmeticAssessment: computeCtiaCosmeticGrade({
+          screenGlass: 'mint',
+          bodyFrame: 'mint',
+          cameraGlass: 'mint',
+          simTrayLdi: 'white_dry',
+        }),
+        yubisData: {
+          edevletWhitelistChecked: true,
+          oneYearNetworkTrafficChecked: true,
+          activeSimCallTested: true,
+          replacedPartsDeclaration: 'Değişen parça yok (Orijinal)',
+          kvkk6698Accepted: true,
+        },
+      })
+    );
+    expect(yubisPdf).toContain('YÜBİS (TS 13906)');
+    expect(yubisPdf).toContain('e-Devlet Beyaz Liste');
+    expect(yubisPdf).toContain('Son 1 Yıl Şebeke Kullanım Trafiği');
+    expect(yubisPdf).toContain('Aktif SIM Kart ile Test Çağrısı');
+    expect(yubisPdf).toContain('6698 sayılı KVKK');
+    expect(yubisPdf).toContain('Çevrimdışı QR Doğrulama Kodu');
+    expect(yubisPdf).toContain('<svg');
+  });
+
+  it('TASK-019: enforces pre-wipe FRP/Samsung Find blockers and verifies post-wipe NIST SP 800-88 Rev. 2 / IEEE 2883 PDF Certificate', () => {
+    const base = createDemoReport('clean-tr-s24u');
+
+    // Pre-wipe blocked when Google FRP & Samsung Find active
+    const blocked = evaluatePreWipeReadiness({
+      security: { ...base.security, cryptoState: 'encrypted' },
+      accounts: { readOk: true, totalAccountCount: 2, googleAccountCount: 1, samsungAccountCount: 1 },
+      privacyAudit: {
+        readOk: true,
+        suspiciousAccessibilityServices: [],
+        suspiciousNotificationListeners: [],
+        suspiciousDeviceAdmins: [],
+        alwaysOnVpnApp: null,
+        secondaryUsers: [],
+        sideloadedPackages: [],
+        stalkerwareMatches: [],
+        wirelessAdbEnabled: false,
+        fmmUnlockRecovery: true,
+        fmmCommunityFinding: false,
+      },
+    });
+    expect(blocked.readyToWipe).toBe(false);
+    expect(blocked.blockers.length).toBeGreaterThanOrEqual(3);
+
+    // Post-wipe clean verification (0 accounts, 0 user apps, encrypted, boot_count present)
+    const wipedReport = {
+      ...base,
+      security: { ...base.security, cryptoState: 'encrypted', thirdPartyAppCount: 0 },
+      accounts: { readOk: true, totalAccountCount: 0, googleAccountCount: 0, samsungAccountCount: 0 },
+      stability: {
+        bootReason: 'reboot',
+        bootCount: 1,
+        kernelPanicInBootReason: false,
+        dropboxLastKmsgCount: 0,
+        dropboxRecent7dCrashCount: 0,
+        dropboxTombstoneCount: 0,
+        dropboxRestartCount: 0,
+        dropboxWatchdogCount: 0,
+        dropboxReadOk: true,
+        recentCrashSamples: [],
+      },
+    };
+    const verified = evaluatePostWipeVerification({
+      security: wipedReport.security,
+      accounts: wipedReport.accounts,
+      stability: wipedReport.stability,
+      thirdPartyAppCount: 0,
+    });
+    expect(verified.verified).toBe(true);
+    expect(verified.methodLabel).toContain('NIST SP 800-88 Rev. 2 Purge');
+
+    const wipeCertPdf = renderToStaticMarkup(
+      React.createElement(ReportSheet, {
+        report: wipedReport,
+        physicalChecks: ALL_PASSED_CHECKS,
+        expertNote: '',
+        templateMode: 'wipe_cert',
+        thirdPartyAppCount: 0,
+      })
+    );
+    expect(wipeCertPdf).toContain('VERİ SİLME VE CİHAZ ARINDIRMA SERTİFİKASI');
+    expect(wipeCertPdf).toContain('VERİ SİLME DOĞRULANDI');
+    expect(wipeCertPdf).toContain('NIST SP 800-88 Rev. 2');
+    expect(wipeCertPdf).toContain('Çevrimdışı QR Doğrulama Kodu');
   });
 });

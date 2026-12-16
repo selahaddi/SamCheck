@@ -22,11 +22,14 @@ import { BTK_STATUS_LABELS } from '../shared/riskEngine';
 import { validateImeiLuhn } from '../shared/samsungDatabase';
 import {
   capturePhoneScreenshot,
+  openExternalLink,
   openIntegratedEdevletWindow,
   savePhoneScreenshot,
   triggerForcedHardwareTest,
   triggerToolboxAction,
 } from '../lib/bridge';
+import { TURKEY_REGULATIONS_2026 } from '../shared/turkeyRegulations';
+import { evaluatePostWipeVerification, evaluatePreWipeReadiness } from '../shared/dataWipeCert';
 
 interface ToolboxViewProps {
   report: DeviceInspectionReport;
@@ -42,6 +45,8 @@ interface ToolboxViewProps {
   onScanPackages: () => void;
   /** Archived (history) report: show data but never write to the live inspection. */
   readOnly?: boolean;
+  /** Opens the PDF report dialog pre-selected on the NIST SP 800-88 Data Wipe Certificate */
+  onOpenWipeCertificate?: () => void;
 }
 
 export const ToolboxView: React.FC<ToolboxViewProps> = ({
@@ -56,6 +61,7 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
   pkgBusy,
   onScanPackages,
   readOnly = false,
+  onOpenWipeCertificate,
 }) => {
   const actionsLocked = report.isDemo || readOnly;
   const imei1Id = useId();
@@ -243,7 +249,9 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
 
         <div className="btk-selector-block">
           <span className="btk-selector-label">
-            Sorgu sonucu (rapora ve puana işlenir):
+            Sorgu sonucu (rapora ve puana işlenir — 2026 IMEI harcı:{' '}
+            <strong>{TURKEY_REGULATIONS_2026.imeiRegistrationFeeFormatted}</strong>, pasaport kaydında{' '}
+            <strong>{TURKEY_REGULATIONS_2026.passportSimLockCalendarYears} takvim yılı</strong> tek kimlik hat kilidi):
           </span>
           <div className="btk-pills-row">
             {btkOptions.map((opt) => (
@@ -257,6 +265,15 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
                 {opt.label}
               </button>
             ))}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => void openExternalLink(TURKEY_REGULATIONS_2026.samsungTurkeyWarrantyUrl)}
+              title="Resmi Samsung Türkiye Garanti Sorgulama sayfasını tarayıcıda açar"
+            >
+              <ExternalLink size={14} />
+              <span>Samsung Türkiye Garanti Sorgula</span>
+            </button>
           </div>
         </div>
       </section>
@@ -559,6 +576,93 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* 5. NIST SP 800-88 Rev. 2 / IEEE 2883 Pre-Sale Safe Wipe & Data Wipe Certificate (TASK-019) */}
+      {(() => {
+        const preWipe = evaluatePreWipeReadiness({
+          security: report.security,
+          accounts: report.accounts,
+          privacyAudit: report.privacyAudit,
+        });
+        const postWipe = evaluatePostWipeVerification({
+          security: report.security,
+          accounts: report.accounts,
+          privacyAudit: report.privacyAudit,
+          stability: report.stability,
+          thirdPartyAppCount:
+            pkgResult?.ok ? pkgResult.totalCount : report.security.thirdPartyAppCount ?? null,
+        });
+        return (
+          <section className="card">
+            <div className="card-header">
+              <div className="card-title-group">
+                <div className="card-icon icon-purple">
+                  <ShieldAlert size={20} />
+                </div>
+                <div>
+                  <h2>Satış Öncesi Güvenli Sıfırlama &amp; Veri Silme Sertifikası (NIST SP 800-88)</h2>
+                  <p className="card-subtitle">
+                    Google FRP ve Samsung Bul kilitlerini sıfırlama öncesi kontrol eder, sıfırlama sonrası PDF Veri Silme Sertifikası oluşturur
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`status-pill ${
+                  postWipe.verified ? 'pill-green' : preWipe.readyToWipe ? 'pill-blue' : 'pill-red'
+                }`}
+              >
+                {postWipe.verified
+                  ? 'Sıfırlama Doğrulandı ✓'
+                  : preWipe.readyToWipe
+                  ? 'Sıfırlamaya Hazır'
+                  : 'Açık Kilit Var!'}
+              </span>
+            </div>
+
+            {!preWipe.readyToWipe ? (
+              <div className="forced-feedback fb-warn">
+                <strong>Sıfırlama Engeli — Önce Kilitleri Kaldırın:</strong>
+                <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
+                  {preWipe.blockers.map((b, i) => (
+                    <li key={i}>{b}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <div className="forced-feedback fb-ok">
+                <strong>Sıfırlama Öncesi Kontrol Temiz:</strong> Açık Google (FRP), Samsung hesabı veya
+                Samsung Bul kilidi görünmüyor. Şifreleme:{' '}
+                <strong>{report.security.cryptoState || 'Bilinmiyor'}</strong>.
+              </div>
+            )}
+
+            <div style={{ marginTop: 10, fontSize: 13, lineHeight: 1.55 }}>
+              <strong>Telefonu Fabrika Ayarlarına Sıfırlama Adımları (Sade Rehber):</strong>
+              <ol style={{ margin: '4px 0 8px 18px', padding: 0 }}>
+                <li>Yukarıda açık Google/Samsung hesabı varsa önce çıkış yapın.</li>
+                <li>Telefonda <strong>Ayarlar &gt; Genel yönetim &gt; Sıfırla &gt; Fabrika ayarlarına sıfırla</strong> yolunu izleyin.</li>
+                <li>Telefon açıldıktan sonra USB ile tekrar bağlayın ve aşağıdan <strong>Veri Silme Sertifikası (PDF)</strong> oluşturun.</li>
+              </ol>
+            </div>
+
+            <div className="toolbox-btn-row" style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => onOpenWipeCertificate?.()}
+              >
+                <CheckCircle2 size={15} />
+                <span>Veri Silme Sertifikası (PDF) Önizle</span>
+              </button>
+              <span style={{ fontSize: 12.2, opacity: 0.85 }}>
+                {postWipe.verified
+                  ? '0 hesap • 0 3. parti uygulama • Kriptografik silme (Purge) doğrulandı.'
+                  : postWipe.summary}
+              </span>
+            </div>
+          </section>
+        );
+      })()}
     </div>
   );
 };

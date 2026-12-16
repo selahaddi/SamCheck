@@ -18,12 +18,16 @@ import {
   BtkVerificationStatus,
   ChecklistStatus,
   CompanionApkTelemetry,
+  CosmeticAssessment,
   DeviceInspectionReport,
   PackageScanResult,
   PhysicalCheckItem,
+  ReportTemplateMode,
   SavedInspectionHistoryEntry,
   SidebarTabId,
+  YubisComplianceData,
 } from './shared/types';
+import { DEFAULT_COSMETIC_ASSESSMENT } from './shared/cosmeticGrading';
 import { createDemoReport, DEMO_SCENARIOS } from './shared/demoDevices';
 import { DEFAULT_PHYSICAL_CHECKS } from './shared/physicalChecklistData';
 import { resolveApkVerdictDetail } from './shared/apkVerdicts';
@@ -97,6 +101,17 @@ export const App: React.FC = () => {
   const [imei1, setImei1] = useState('');
   const [imei2, setImei2] = useState('');
   const [btkStatus, setBtkStatus] = useState<BtkVerificationStatus>('unchecked');
+  const [cosmeticAssessment, setCosmeticAssessment] = useState<CosmeticAssessment>(
+    () => ({ ...DEFAULT_COSMETIC_ASSESSMENT })
+  );
+  const [reportTemplateMode, setReportTemplateMode] = useState<ReportTemplateMode>('standard');
+  const [yubisData, setYubisData] = useState<YubisComplianceData>({
+    edevletWhitelistChecked: false,
+    oneYearNetworkTrafficChecked: false,
+    activeSimCallTested: false,
+    replacedPartsDeclaration: '',
+    kvkk6698Accepted: true,
+  });
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [usbSnapshot, setUsbSnapshot] = useState<UsbSnapshot | null>(null);
   const [pkgResult, setPkgResult] = useState<PackageScanResult | null>(null);
@@ -150,6 +165,8 @@ export const App: React.FC = () => {
     setImei1('');
     setImei2('');
     setBtkStatus('unchecked');
+    setCosmeticAssessment({ ...DEFAULT_COSMETIC_ASSESSMENT });
+    setReportTemplateMode('standard');
     manualOverrideIdsRef.current = new Set();
     lastAppliedApkVerdictsRef.current = {};
     setJustSavedHistory(false);
@@ -191,6 +208,7 @@ export const App: React.FC = () => {
             setImei1(next.report.identity.imei1 || '');
             setImei2(next.report.identity.imei2 || '');
             setBtkStatus('unchecked');
+            setCosmeticAssessment({ ...DEFAULT_COSMETIC_ASSESSMENT });
             manualOverrideIdsRef.current = new Set();
             lastAppliedApkVerdictsRef.current = {};
             setJustSavedHistory(false);
@@ -378,6 +396,9 @@ export const App: React.FC = () => {
     ? activeHistoryEntry.btkStatus || 'unchecked'
     : btkStatus;
   const activeApkTelemetry = isHistoryView ? activeHistoryEntry.apkTelemetry : liveApkTelemetry;
+  const activeCosmeticAssessment = isHistoryView
+    ? activeHistoryEntry.cosmeticAssessment || DEFAULT_COSMETIC_ASSESSMENT
+    : cosmeticAssessment;
   const companionInstalled =
     !isHistoryView && adbState.status === 'connected'
       ? Boolean(adbState.companionInstalled)
@@ -410,6 +431,7 @@ export const App: React.FC = () => {
       physicalChecks: physicalChecks.map((c) => ({ ...c })),
       expertNote,
       apkTelemetry: liveApkTelemetry,
+      cosmeticAssessment,
     };
   };
 
@@ -785,6 +807,13 @@ export const App: React.FC = () => {
                 onAutoInspectionStarted={() => {
                   if (activeImei1) void openIntegratedEdevletWindow(activeImei1);
                 }}
+                cosmeticAssessment={activeCosmeticAssessment}
+                onUpdateCosmetic={isHistoryView ? undefined : setCosmeticAssessment}
+                hasFrpOrMdmLock={
+                  Boolean(activeReport.security.mdmOwnerDetected) ||
+                  (activeReport.accounts?.googleAccountCount ?? 0) > 0 ||
+                  (activeReport.accounts?.samsungAccountCount ?? 0) > 0
+                }
               />
             ) : activeTab === 'toolbox' ? (
               <ToolboxView
@@ -799,6 +828,10 @@ export const App: React.FC = () => {
                 pkgBusy={pkgBusy}
                 onScanPackages={handleScanPackages}
                 readOnly={isHistoryView}
+                onOpenWipeCertificate={() => {
+                  setReportTemplateMode('wipe_cert');
+                  setIsReportModalOpen(true);
+                }}
               />
             ) : (
               <Dashboard
@@ -842,6 +875,14 @@ export const App: React.FC = () => {
           imei1={activeImei1}
           imei2={activeImei2}
           btkStatus={activeBtkStatus}
+          cosmeticAssessment={activeCosmeticAssessment}
+          templateMode={reportTemplateMode}
+          onChangeTemplateMode={setReportTemplateMode}
+          yubisData={yubisData}
+          onChangeYubisData={setYubisData}
+          thirdPartyAppCount={
+            pkgResult?.ok ? pkgResult.totalCount : activeReport.security.thirdPartyAppCount ?? null
+          }
         />
       )}
 
@@ -855,6 +896,12 @@ export const App: React.FC = () => {
             imei1={activeImei1}
             imei2={activeImei2}
             btkStatus={activeBtkStatus}
+            cosmeticAssessment={activeCosmeticAssessment}
+            templateMode={reportTemplateMode}
+            yubisData={yubisData}
+            thirdPartyAppCount={
+              pkgResult?.ok ? pkgResult.totalCount : activeReport.security.thirdPartyAppCount ?? null
+            }
           />
         </div>
       )}

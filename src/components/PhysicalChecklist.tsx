@@ -20,10 +20,12 @@ import {
 import {
   ChecklistStatus,
   CompanionApkTelemetry,
+  CosmeticAssessment,
   ForcedTestActionType,
   KernelInputSessionState,
   PhysicalCheckItem,
 } from '../shared/types';
+import { computeCtiaCosmeticGrade, DEFAULT_COSMETIC_ASSESSMENT } from '../shared/cosmeticGrading';
 import {
   pollKernelInputBridge,
   startKernelGhostTouchBridge,
@@ -46,6 +48,10 @@ interface PhysicalChecklistProps {
   onRefreshDevice: () => void;
   /** Called after the one-click automatic inspection started (e.g. opens e-Devlet with the IMEI) */
   onAutoInspectionStarted?: () => void;
+  /** CTIA V5.1 cosmetic assessment & SIM tray physical LDI strip */
+  cosmeticAssessment?: CosmeticAssessment;
+  onUpdateCosmetic?: (next: CosmeticAssessment) => void;
+  hasFrpOrMdmLock?: boolean;
 }
 
 /** Short titles + one-line instructions; the long original hint stays under "Nasıl yapılır?". */
@@ -123,6 +129,9 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
   onReset,
   onRefreshDevice,
   onAutoInspectionStarted,
+  cosmeticAssessment,
+  onUpdateCosmetic,
+  hasFrpOrMdmLock = false,
 }) => {
   const [runningKey, setRunningKey] = useState<string | null>(null);
   const [bannerMsg, setBannerMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -521,6 +530,150 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
           })}
         </div>
       </section>
+
+      {/* ---------------- 2b. CTIA V5.1 Cosmetic Grading & SIM Tray LDI ---------------- */}
+      {(() => {
+        const currentCosmetic = cosmeticAssessment ?? DEFAULT_COSMETIC_ASSESSMENT;
+        const applyCosmetic = (
+          patch: Partial<Pick<CosmeticAssessment, 'screenGlass' | 'bodyFrame' | 'cameraGlass' | 'simTrayLdi'>>
+        ) => {
+          if (!onUpdateCosmetic) return;
+          const next = computeCtiaCosmeticGrade(
+            {
+              screenGlass: patch.screenGlass ?? currentCosmetic.screenGlass,
+              bodyFrame: patch.bodyFrame ?? currentCosmetic.bodyFrame,
+              cameraGlass: patch.cameraGlass ?? currentCosmetic.cameraGlass,
+              simTrayLdi: patch.simTrayLdi ?? currentCosmetic.simTrayLdi,
+            },
+            { hasFrpOrMdmLock, hasCriticalHardwareFault: failCount > 0 }
+          );
+          onUpdateCosmetic(next);
+        };
+        return (
+          <section className="card t-card">
+            <div className="t-head">
+              <span className="t-step">★</span>
+              <div className="t-head-text">
+                <h2>Kozmetik Durum (CTIA V5.1) &amp; SIM Tepsisi Sıvı Etiketi (LDI)</h2>
+                <p>
+                  Ekran, kasa, kamera camı ve SIM tepsisindeki fiziksel sıvı etiketini seçin — sınıf otomatik hesaplanıp rapora eklenir.
+                </p>
+              </div>
+              <span
+                className={`status-pill ${
+                  currentCosmetic.grade === 'A+' || currentCosmetic.grade === 'A'
+                    ? 'pill-green'
+                    : currentCosmetic.grade === 'D'
+                    ? 'pill-red'
+                    : 'pill-amber'
+                }`}
+              >
+                Sınıf: {currentCosmetic.grade}
+              </span>
+            </div>
+
+            <div className="imei-inputs-grid" style={{ marginTop: 10 }}>
+              <div className="imei-field">
+                <label>Ekran Camı</label>
+                <div className="btk-pills-row">
+                  {([
+                    ['mint', 'Çiziksiz'],
+                    ['light_scratches', 'Hafif Kılcal'],
+                    ['deep_scratches', 'Derin Çizik'],
+                    ['cracked', 'Çatlak / Kırık'],
+                  ] as const).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`btk-pill ${currentCosmetic.screenGlass === val ? 'active btk-good' : 'btk-muted'}`}
+                      onClick={() => applyCosmetic({ screenGlass: val })}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="imei-field">
+                <label>Kasa &amp; Arka Kapak</label>
+                <div className="btk-pills-row">
+                  {([
+                    ['mint', 'Kusursuz'],
+                    ['minor_wear', 'Hafif İz'],
+                    ['dents_scuffs', 'Darbe / Ezik'],
+                    ['cracked_bent', 'Kırık / Eğik'],
+                  ] as const).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`btk-pill ${currentCosmetic.bodyFrame === val ? 'active btk-good' : 'btk-muted'}`}
+                      onClick={() => applyCosmetic({ bodyFrame: val })}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="imei-field">
+                <label>Kamera Camı</label>
+                <div className="btk-pills-row">
+                  {([
+                    ['mint', 'Temiz'],
+                    ['light_scratches', 'Çizikli'],
+                    ['cracked', 'Çatlak / Kırık'],
+                  ] as const).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`btk-pill ${currentCosmetic.cameraGlass === val ? 'active btk-good' : 'btk-muted'}`}
+                      onClick={() => applyCosmetic({ cameraGlass: val })}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="imei-field">
+                <label>SIM Tepsisi Sıvı Etiketi (LDI)</label>
+                <div className="btk-pills-row">
+                  {([
+                    ['unchecked', 'Bakılmadı'],
+                    ['white_dry', 'Beyaz (Kuru)'],
+                    ['pink_red_triggered', 'Pembe / Kırmızı (Sıvı!)'],
+                  ] as const).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`btk-pill ${
+                        currentCosmetic.simTrayLdi === val
+                          ? val === 'pink_red_triggered'
+                            ? 'active btk-bad'
+                            : 'active btk-good'
+                          : 'btk-muted'
+                      }`}
+                      onClick={() => applyCosmetic({ simTrayLdi: val })}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div
+              className={`forced-feedback ${currentCosmetic.grade === 'D' ? 'fb-warn' : 'fb-ok'}`}
+              style={{ marginTop: 10 }}
+            >
+              <strong>{currentCosmetic.gradeSummary}</strong>
+              {currentCosmetic.downgradeReasons.length > 0 && (
+                <span> — {currentCosmetic.downgradeReasons.join(' • ')}</span>
+              )}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* ---------------- 3. Note & finish ---------------- */}
       <section className="card t-card">

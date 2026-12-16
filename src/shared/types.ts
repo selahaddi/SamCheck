@@ -59,8 +59,34 @@ export interface DeviceSecurity {
   knoxGuardState?: string | null;
   mdmOwnerDetected?: boolean;
   vbmetaUnlocked?: boolean | null;
+  /** Storage encryption state from ro.crypto.state (e.g. 'encrypted') for NIST SP 800-88 wipe cert */
+  cryptoState?: string | null;
+  /** Count of user-installed 3rd-party packages (excluding SamCheck companion) */
+  thirdPartyAppCount?: number | null;
   /** Hardware-signed boot state from the companion APK (cannot be faked by hidden root) */
   hardwareAttestation?: HardwareAttestationResult | null;
+}
+
+export type CosmeticGrade = 'A+' | 'A' | 'B' | 'C' | 'D';
+
+export interface CosmeticAssessment {
+  screenGlass: 'mint' | 'light_scratches' | 'deep_scratches' | 'cracked';
+  bodyFrame: 'mint' | 'minor_wear' | 'dents_scuffs' | 'cracked_bent';
+  cameraGlass: 'mint' | 'light_scratches' | 'cracked';
+  simTrayLdi: 'unchecked' | 'white_dry' | 'pink_red_triggered';
+  grade: CosmeticGrade;
+  gradeSummary: string;
+  downgradeReasons: string[];
+}
+
+export type ReportTemplateMode = 'standard' | 'yubis' | 'wipe_cert';
+
+export interface YubisComplianceData {
+  edevletWhitelistChecked: boolean;
+  oneYearNetworkTrafficChecked: boolean;
+  activeSimCallTested: boolean;
+  replacedPartsDeclaration: string;
+  kvkk6698Accepted: boolean;
 }
 
 export interface HardwareAttestationResult {
@@ -596,6 +622,7 @@ export interface SavedInspectionHistoryEntry {
   physicalChecks: PhysicalCheckItem[];
   expertNote: string;
   apkTelemetry: CompanionApkTelemetry | null;
+  cosmeticAssessment?: CosmeticAssessment | null;
 }
 
 export interface DemoScenarioSummary {
