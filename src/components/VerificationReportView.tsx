@@ -269,18 +269,38 @@ export const VerificationReportView: React.FC<VerificationReportViewProps> = ({
       id: 'touch-ic',
       component: 'Dokunmatik Kontrolcü (Touch IC) & APK Çoklu Dokunuş',
       expected: 'Samsung / SEC / STM / MELFAS (5–10 Parmak)',
-      actual: `${dh.touchIcVendor || 'Standart IC'}${
+      actual: `${dh.touchIcVendor || dh.kernelTouchControllerName || 'Standart IC'}${
+        dh.kernelMaxTouchSlots ? ` • Çekirdek: ${dh.kernelMaxTouchSlots} Parmak` : ''
+      }${
         apkTelemetry ? ` • APK: ${apkTelemetry.maxTouchPoints} Parmak / %${apkTelemetry.edgeCoveragePercent}` : ''
+      }${
+        apkTelemetry?.wirelessGhostTouchVerified === true && (apkTelemetry.wirelessGhostTouchEvents ?? 0) >= 1
+          ? ` • PİLDE HAYALET DOKUNMA (${apkTelemetry.wirelessGhostTouchEvents ?? 1})!`
+          : apkTelemetry?.wirelessGhostTouchVerified === true
+          ? ' • Pilde Temiz ✓'
+          : ''
       }`,
       status:
-        apkTelemetry?.touchPass === false
+        apkTelemetry?.touchPass === false ||
+        (apkTelemetry?.wirelessGhostTouchVerified === true &&
+          (apkTelemetry.wirelessGhostTouchEvents ?? 0) >= 1)
           ? 'changed'
-          : apkTelemetry && !apkTelemetry.hasJazzhandMultitouch
+          : (dh.kernelMaxTouchSlots !== null &&
+              dh.kernelMaxTouchSlots !== undefined &&
+              dh.kernelMaxTouchSlots < 5) ||
+            (apkTelemetry && !apkTelemetry.hasJazzhandMultitouch)
           ? 'attention'
           : 'normal',
       statusLabel:
-        apkTelemetry?.touchPass === false
+        apkTelemetry?.wirelessGhostTouchVerified === true &&
+        (apkTelemetry.wirelessGhostTouchEvents ?? 0) >= 1
+          ? 'Hayalet Dokunma!'
+          : apkTelemetry?.touchPass === false
           ? 'Kusurlu!'
+          : dh.kernelMaxTouchSlots !== null &&
+            dh.kernelMaxTouchSlots !== undefined &&
+            dh.kernelMaxTouchSlots < 5
+          ? `${dh.kernelMaxTouchSlots} Parmak (Düşük!)`
           : apkTelemetry && !apkTelemetry.hasJazzhandMultitouch
           ? 'Kısıtlı Sürücü'
           : 'Normal',
@@ -599,28 +619,87 @@ export const VerificationReportView: React.FC<VerificationReportViewProps> = ({
     },
     {
       id: 'apk-deep-hw',
-      component: 'SoC / GPU / RAM & Kablosuz (NFC / Wi-Fi / Biyometrik)',
-      expected: 'Tüm Bağlantı & Parmak İzi HW Aktif',
-      actual: apkTelemetry
-        ? `${apkTelemetry.socModel || '-'} • ${
-            apkTelemetry.totalRamMb ? `${(apkTelemetry.totalRamMb / 1024).toFixed(1)} GB RAM` : '-'
-          } • NFC: ${apkTelemetry.hasNfc ? 'Var' : 'Yok'} • Parmak İzi: ${
-            apkTelemetry.biometricHwStatus || '-'
-          }`
-        : 'APK Bağlantısı Bekleniyor',
+      component: 'SoC / GPU / Widevine DRM & IMEI TAC Tutarlılığı',
+      expected: 'Orijinal GPU • Widevine L1 • Samsung TAC',
+      actual: `${apkTelemetry?.gpuRenderer || dh.gpuGlesLine || 'GPU okunamadı'}${
+        apkTelemetry?.widevineLevel ? ` • Widevine: ${apkTelemetry.widevineLevel}` : ''
+      }${
+        apkTelemetry?.totalRamMb ? ` • ${(apkTelemetry.totalRamMb / 1024).toFixed(1)} GB RAM` : ''
+      }${
+        apkTelemetry?.biometricHwStatus ? ` • Biyometrik: ${apkTelemetry.biometricHwStatus}` : ''
+      }`,
       status:
-        apkTelemetry?.biometricHwStatus === 'HW_UNAVAILABLE'
+        report.findings.some(
+          (f) =>
+            f.id === 'replica-gpu-mismatch' ||
+            f.id === 'widevine-l3-tampered' ||
+            f.id === 'imei-tac-model-mismatch' ||
+            f.id === 'efs-modem-corruption'
+        ) || apkTelemetry?.biometricHwStatus === 'HW_UNAVAILABLE'
           ? 'changed'
-          : apkTelemetry
+          : report.findings.some((f) => f.id === 'widevine-l3-play-update')
+          ? 'attention'
+          : apkTelemetry || dh.gpuGlesLine
           ? 'normal'
           : 'unknown',
-      statusLabel:
-        apkTelemetry?.biometricHwStatus === 'HW_UNAVAILABLE'
-          ? 'Biyometrik Donanım Arızalı!'
-          : apkTelemetry
-          ? 'Doğrulandı'
-          : 'APK Bekleniyor',
+      statusLabel: report.findings.some((f) => f.id === 'replica-gpu-mismatch')
+        ? 'Klon / Replika GPU!'
+        : report.findings.some((f) => f.id === 'imei-tac-model-mismatch' || f.id === 'efs-modem-corruption')
+        ? 'IMEI / EFS Uyuşmuyor!'
+        : report.findings.some((f) => f.id === 'widevine-l3-tampered')
+        ? 'Widevine L3 (Müdahale!)'
+        : report.findings.some((f) => f.id === 'widevine-l3-play-update')
+        ? 'Widevine L3 (Play Güncellemesi)'
+        : apkTelemetry?.biometricHwStatus === 'HW_UNAVAILABLE'
+        ? 'Biyometrik Donanım Arızalı!'
+        : apkTelemetry || dh.gpuGlesLine
+        ? 'Doğrulandı'
+        : 'APK Bekleniyor',
     },
+    ...(report.privacyAudit || (apkTelemetry && typeof apkTelemetry.userCaCertCount === 'number')
+      ? [
+          (() => {
+            const pa = report.privacyAudit;
+            const userCaCount = apkTelemetry?.userCaCertCount ?? 0;
+            const stalkerCount = pa?.stalkerwareMatches.length ?? 0;
+            const suspCount =
+              (pa?.suspiciousAccessibilityServices.length ?? 0) +
+              (pa?.suspiciousNotificationListeners.length ?? 0) +
+              (pa?.suspiciousDeviceAdmins.length ?? 0) +
+              (pa?.alwaysOnVpnApp ? 1 : 0);
+            const hasRiskyFlag =
+              Boolean(pa?.wirelessAdbEnabled) ||
+              Boolean(pa?.fmmUnlockRecovery) ||
+              (pa?.secondaryUsers.length ?? 0) > 0;
+            const parts: string[] = [];
+            if (stalkerCount > 0) parts.push(`${stalkerCount} casus yazılım`);
+            if (userCaCount > 0) parts.push(`${userCaCount} kullanıcı CA sertifikası`);
+            if (suspCount > 0) parts.push(`${suspCount} şüpheli erişim/yönetici`);
+            if (pa?.wirelessAdbEnabled) parts.push('Kablosuz ADB açık');
+            if (pa?.fmmUnlockRecovery) parts.push('Uzaktan kilit açma açık');
+            if ((pa?.secondaryUsers.length ?? 0) > 0) parts.push(`${pa!.secondaryUsers.length} ek profil`);
+            return {
+              id: 'privacy-stalkerware',
+              component: 'Gizlilik, Casus Yazılım & Kullanıcı Sertifikaları',
+              expected: 'Casus Yazılım, Şüpheli Yönetici & Kullanıcı CA Yok',
+              actual: parts.length > 0 ? parts.join(' • ') : 'Şüpheli takip/erişim bulgusu yok',
+              status: (stalkerCount > 0 || userCaCount > 0
+                ? 'changed'
+                : suspCount > 0 || hasRiskyFlag
+                ? 'attention'
+                : 'normal') as RowStatus,
+              statusLabel:
+                stalkerCount > 0
+                  ? 'Casus Yazılım!'
+                  : userCaCount > 0
+                  ? 'Kullanıcı CA Sertifikası!'
+                  : suspCount > 0 || hasRiskyFlag
+                  ? 'İnceleme Gerekir'
+                  : 'Temiz',
+            };
+          })(),
+        ]
+      : []),
     {
       id: 'apk-auto-stress',
       component: 'Otomatik Stres (Voltaj Çökmesi, UFS NAND, RAM, Akustik, Kamera)',

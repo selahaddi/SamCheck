@@ -7,6 +7,7 @@ import {
   DeviceDisplayHardware,
   DeviceIdentity,
   DeviceInspectionReport,
+  DevicePrivacyAudit,
   DeviceSecurity,
   DeviceSoftware,
   DeviceStability,
@@ -17,6 +18,7 @@ import {
   SmartRiskFinding,
 } from './types';
 import { lookupModelSpec, parseFlexibleSamsungDate } from './samsungDatabase';
+import { isCorruptOrTestImei, verifyImeiTacAgainstModel } from './tacDatabase';
 
 export const EDEVLET_IMEI_URL = 'https://www.turkiye.gov.tr/imei-sorgulama';
 
@@ -73,6 +75,7 @@ export function evaluateDeviceRisks(params: {
   connectivity?: DeviceConnectivity;
   accounts?: DeviceAccounts | null;
   stability?: DeviceStability | null;
+  privacyAudit?: DevicePrivacyAudit | null;
 }): {
   findings: SmartRiskFinding[];
   verdict: OverallVerdict;
@@ -95,6 +98,7 @@ export function evaluateDeviceRisks(params: {
     connectivity,
     accounts,
     stability = null,
+    privacyAudit = null,
   } = params;
   const findings: SmartRiskFinding[] = [];
   let score = 100;
@@ -1087,6 +1091,221 @@ export function evaluateDeviceRisks(params: {
     });
   }
 
+  // 9e. Faz 2 — Ghost touch wireless confirmation (TASK-009)
+  if (apkTelemetry?.wirelessGhostTouchVerified === true) {
+    const events = apkTelemetry.wirelessGhostTouchEvents ?? 0;
+    if (events >= 1) {
+      score -= 28;
+      findings.push({
+        id: 'ghost-touch-confirmed',
+        severity: 'critical',
+        title: `Hayalet Dokunma (Ghost Touch) Doğrulandı (${events} Kendiliğinden Dokunma)`,
+        description:
+          'USB kablosu çıkarılmışken (kablo paraziti olmadan) yapılan temassız taramada ekran kendiliğinden dokunma üretti. Bu durum arızalı dokunmatik sayısallaştırıcı veya düşük kaliteli yan sanayi ekranın güçlü belirtisidir.',
+      });
+    } else {
+      findings.push({
+        id: 'ghost-touch-clean',
+        severity: 'good',
+        title: 'Kablosuz Hayalet Dokunma Doğrulaması Temiz',
+        description:
+          'Kablo çıkarılmışken yapılan 10 saniyelik temassız taramada ekranda hiçbir kendiliğinden dokunma sinyali algılanmadı.',
+      });
+    }
+  }
+
+  // 9f. Faz 2 — Anti-Replica Multi-Signal Fusion, Widevine L1/L3, TAC & EFS (TASK-010)
+  const gpuCombined = `${displayHardware.gpuGlesLine || ''} ${apkTelemetry?.gpuRenderer || ''}`.trim();
+  const isFlagshipSamsung =
+    identity.isSamsungDevice !== false &&
+    /^SM-(S9|S7|G99|G98|G97|N98|N97|F9|F7)/i.test(identity.modelCode);
+  if (
+    isFlagshipSamsung &&
+    gpuCombined &&
+    /PowerVR|Mali-400|Mali-450|Mali-T7|Mali-T8|Adreno.*(30|40|50[0-8])/i.test(gpuCombined)
+  ) {
+    score -= 35;
+    findings.push({
+      id: 'replica-gpu-mismatch',
+      severity: 'critical',
+      title: 'Sahte / Replika Cihaz Şüphesi: Ekran Kartı (GPU) Bu Modele Ait Değil!',
+      description: `${identity.marketingName} üst segment bir Samsung modeli olmasına karşın donanımdan okunan ekran kartı (${gpuCombined.slice(
+        0,
+        80
+      )}) giriş seviyesi/replika bir yongaya ait görünüyor. Yazılımla model adı değiştirilmiş replika cihaz riski çok yüksektir.`,
+    });
+  }
+
+  if (
+    displayHardware.kernelMaxTouchSlots !== null &&
+    displayHardware.kernelMaxTouchSlots !== undefined &&
+    displayHardware.kernelMaxTouchSlots > 0 &&
+    displayHardware.kernelMaxTouchSlots < 5
+  ) {
+    score -= 15;
+    findings.push({
+      id: 'low-multitouch-slots',
+      severity: 'warning',
+      title: `Düşük Çoklu Dokunma Kapasitesi (${displayHardware.kernelMaxTouchSlots} Parmak)`,
+      description:
+        'Orijinal Samsung panelleri en az 5–10 parmak çoklu dokunma destekler. Çekirdek dokunmatik sürücüsünün 5 parmaktan az kanal bildirmesi yan sanayi panel veya replika cihaz belirtisi olabilir.',
+    });
+  }
+
+  if (apkTelemetry?.widevineLevel) {
+    const wv = apkTelemetry.widevineLevel.trim().toUpperCase();
+    if (wv === 'L3') {
+      if (security.knoxTripped === true || security.bootloaderLocked === false) {
+        score -= 10;
+        findings.push({
+          id: 'widevine-l3-tampered',
+          severity: 'warning',
+          title: 'Widevine Güvenlik Seviyesi L3’e Düşmüş (Yazılım Müdahalesi / HD Kısıtı)',
+          description:
+            'Cihazın DRM güvenlik seviyesi L1 yerine L3 görünüyor. Bootloader açılması veya yazılım müdahalesi nedeniyle dijital yayın platformlarında Full HD/HDR oynatma kısıtlanmış olabilir.',
+        });
+      } else {
+        findings.push({
+          id: 'widevine-l3-play-update',
+          severity: 'info',
+          title: 'Widevine L3 Görünüyor — Google Play Sistem Güncellemesi Kontrol Edin',
+          description:
+            'Knox 0x0 ve bootloader kilitli olmasına karşın Widevine L3 bildirildi. Stok Samsung cihazlarda güncel olmayan Google Play Sistem Güncellemesi geçici L3 gösterebilir; güncelleme sonrası tekrar kontrol edilmesi önerilir.',
+        });
+      }
+    }
+  }
+
+  // IMEI TAC <-> Model check (CC-BY-SA 3.0 Osmocom TACDB + 2025-2026 Samsung TACs)
+  let efsCorrupted = false;
+  for (const imeiVal of [identity.imei1, identity.imei2]) {
+    if (!imeiVal) continue;
+    const tacRes = verifyImeiTacAgainstModel(imeiVal, identity.modelCode);
+    if (tacRes.status === 'mismatch') {
+      score -= 30;
+      findings.push({
+        id: 'imei-tac-model-mismatch',
+        severity: 'critical',
+        title: `Klonlanmış / Başka Cihaza Ait IMEI Şüphesi (TAC: ${tacRes.tac})`,
+        description: tacRes.detail,
+      });
+      break;
+    } else if (tacRes.status === 'corrupt_test_imei') {
+      efsCorrupted = true;
+    }
+  }
+
+  const basebandLower = (identity.basebandVersion || '').trim().toLowerCase();
+  if (
+    efsCorrupted ||
+    basebandLower === 'unknown' ||
+    basebandLower === 'none' ||
+    isCorruptOrTestImei(identity.imei1) ||
+    connectivity?.bluetoothState === 'ERROR'
+  ) {
+    score -= 30;
+    findings.push({
+      id: 'efs-modem-corruption',
+      severity: 'critical',
+      title: 'EFS / Modem Bölümü Hasarlı (Anabant veya Test IMEI Hatası)',
+      description:
+        'Anabant sürümü "unknown" dönüyor, IMEI bozuk/test (004999...) değerine düşmüş veya ağ donanımı başlatılamıyor. Hatalı yazılım/MDM müdahalesi sonucu cihazın şebeke kimliği (EFS) zarar görmüş olabilir.',
+    });
+  }
+
+  // 9g. Faz 2 — Stalkerware, Hidden Profiles, User CA Certs (MITM) & Samsung Find / CVE-2026-21039 (TASK-011)
+  if (privacyAudit?.readOk) {
+    if (privacyAudit.stalkerwareMatches.length > 0) {
+      score -= 25;
+      findings.push({
+        id: 'stalkerware-detected',
+        severity: 'critical',
+        title: `Casus / Gizli İzleme Uygulaması Tespit Edildi (${privacyAudit.stalkerwareMatches.length})`,
+        description: `Telefonda bilinen casus/takip uygulaması imzası bulundu: ${privacyAudit.stalkerwareMatches.join(
+          ', '
+        )}. Cihazı kullanmadan önce mutlaka fabrika ayarlarına sıfırlayın.`,
+      });
+    }
+
+    const privacySignals: string[] = [];
+    if (privacyAudit.suspiciousAccessibilityServices.length > 0) {
+      privacySignals.push(`Erişilebilirlik: ${privacyAudit.suspiciousAccessibilityServices.slice(0, 3).join(', ')}`);
+    }
+    if (privacyAudit.suspiciousNotificationListeners.length > 0) {
+      privacySignals.push(`Bildirim Okuyucu: ${privacyAudit.suspiciousNotificationListeners.slice(0, 3).join(', ')}`);
+    }
+    if (privacyAudit.suspiciousDeviceAdmins.length > 0) {
+      privacySignals.push(`Cihaz Yöneticisi: ${privacyAudit.suspiciousDeviceAdmins.slice(0, 3).join(', ')}`);
+    }
+    if (privacyAudit.alwaysOnVpnApp) {
+      privacySignals.push(`Sürekli VPN: ${privacyAudit.alwaysOnVpnApp}`);
+    }
+    if (privacyAudit.secondaryUsers.length > 0) {
+      privacySignals.push(`İkincil Kullanıcı/Profil: ${privacyAudit.secondaryUsers.join(', ')}`);
+    }
+    if (privacySignals.length > 0) {
+      score -= 10;
+      findings.push({
+        id: 'privacy-suspicious-access',
+        severity: 'warning',
+        title: 'Özel Yetkili Uygulama, Sürekli VPN veya Gizli Kullanıcı Profili Bulundu',
+        description: `Satın almadan önce kontrol edilmesi gereken gizlilik yetkileri açık: ${privacySignals.join(
+          ' • '
+        )}. Devir öncesi fabrika ayarlarına sıfırlama önerilir.`,
+      });
+    }
+
+    if (privacyAudit.wirelessAdbEnabled) {
+      score -= 6;
+      findings.push({
+        id: 'wireless-adb-enabled',
+        severity: 'warning',
+        title: 'Kablosuz Hata Ayıklama (Wireless ADB) Açık Kalmış',
+        description:
+          'Aynı Wi-Fi ağından cihaza uzaktan erişime izin veren Kablosuz Hata Ayıklama açık. Ekspertiz sonrası Geliştirici Seçenekleri altından mutlaka kapatın.',
+      });
+    }
+
+    if (privacyAudit.fmmUnlockRecovery === true) {
+      score -= 8;
+      findings.push({
+        id: 'samsung-find-remote-unlock',
+        severity: 'warning',
+        title: 'Samsung Bul (Uzaktan Kilit Açma / Takip) Ayarı Etkin',
+        description:
+          'Cihazda Samsung Bul (Find My Mobile) uzaktan yönetim özelliği açık görünüyor. Eski sahibin telefonu uzaktan kilitlememesi için devir öncesi Samsung hesabından çıkış yapılmalıdır.',
+      });
+    }
+  }
+
+  if ((apkTelemetry?.userCaCertCount ?? 0) > 0) {
+    score -= 18;
+    const subjects = (apkTelemetry?.userCaCertSubjects || []).slice(0, 3).join(', ');
+    findings.push({
+      id: 'user-ca-mitm-cert',
+      severity: 'warning',
+      title: `Kullanıcı Güvenlik Sertifikası (CA) Yüklü (${apkTelemetry?.userCaCertCount} Adet — Trafik Dinleme Riski)`,
+      description: `Telefona sonradan kullanıcı kök sertifikası eklenmiş${
+        subjects ? ` (${subjects})` : ''
+      }. Normal son kullanıcı cihazlarında bulunmaz; şifreli internet trafiğini izlemek için kullanılmış olabileceğinden cihazı fabrika ayarlarına sıfırlamadan kullanmayın.`,
+    });
+  }
+
+  // CVE-2026-21039 advisory: Samsung Settings Theft Protection patch before 2026-07-01
+  if (
+    identity.isSamsungDevice !== false &&
+    software.updateCadence !== 'eol' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(software.securityPatchDate) &&
+    software.securityPatchDate < '2026-07-01'
+  ) {
+    findings.push({
+      id: 'cve-2026-21039-patch-advisory',
+      severity: 'info',
+      title: 'Temmuz 2026 Güvenlik Yaması Güncellemesi Önerilir',
+      description: `Cihazın güvenlik yaması (${software.securityPatchDate}) Temmuz 2026 öncesinde. Samsung Hırsızlık Koruması güvenlik düzeltmesi (CVE-2026-21039) için cihazı teslim aldıktan sonra yazılım güncellemesi yapmanız önerilir.`,
+    });
+  }
+
   // 10. Physical Checklist & APK Failed Hardware Tests MUST directly affect score & verdict!
   const failedPhysicalChecks = physicalChecks.filter((item) => item.status === 'fail');
   for (const item of failedPhysicalChecks) {
@@ -1185,6 +1404,7 @@ export function recomputeReportWithPhysicalChecks(
     connectivity: baseReport.connectivity,
     accounts: baseReport.accounts,
     stability: baseReport.stability,
+    privacyAudit: baseReport.privacyAudit,
   });
 
   return {
@@ -1210,6 +1430,7 @@ export function buildInspectionReport(params: {
   connectivity?: DeviceConnectivity;
   accounts?: DeviceAccounts | null;
   stability?: DeviceStability | null;
+  privacyAudit?: DevicePrivacyAudit | null;
   physicalChecks?: PhysicalCheckItem[];
   apkTelemetry?: CompanionApkTelemetry | null;
   inspectedAt?: Date;
@@ -1228,6 +1449,7 @@ export function buildInspectionReport(params: {
     connectivity: params.connectivity,
     accounts: params.accounts,
     stability: params.stability,
+    privacyAudit: params.privacyAudit,
   });
 
   return {
@@ -1248,6 +1470,7 @@ export function buildInspectionReport(params: {
     connectivity: params.connectivity,
     accounts: params.accounts,
     stability: params.stability,
+    privacyAudit: params.privacyAudit,
     findings: evaluation.findings,
   };
 }

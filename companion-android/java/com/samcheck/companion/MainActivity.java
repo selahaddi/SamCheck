@@ -28,6 +28,7 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
+import android.media.MediaDrm;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.net.wifi.WifiInfo;
@@ -85,11 +86,14 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -118,6 +122,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private ScrollView dashboardScroll;
     private AmoledTestView amoledView;
     private TouchGridView touchGridView;
+    private GhostTouchVerifyView ghostTouchView;
 
     // Hardware Managers
     private SensorManager sensorManager;
@@ -157,6 +162,14 @@ public class MainActivity extends Activity implements SensorEventListener {
     private boolean hasBle5Phy = false;
     private boolean hasGps = false;
     private String biometricHwStatus = "NONE";
+
+    // v3.5.0 Widevine DRM, User CA Certificates & Wireless Ghost-Touch Verification
+    private String widevineLevel = "";
+    private String widevineSystemId = "";
+    private int userCaCertCount = 0;
+    private final List<String> userCaCertSubjects = new ArrayList<>();
+    private volatile Boolean wirelessGhostTouchVerified = null;
+    private volatile int wirelessGhostTouchEvents = 0;
 
     // v3.0 Automatic Full Stress & Self-Test Diagnostics
     private volatile boolean autoStressRunning = false;
@@ -343,6 +356,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         dashboardScroll = buildDashboardView();
         amoledView = new AmoledTestView(this);
         touchGridView = new TouchGridView(this);
+        ghostTouchView = new GhostTouchVerifyView(this);
 
         rootContainer.addView(dashboardScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -389,6 +403,8 @@ public class MainActivity extends Activity implements SensorEventListener {
             openAmoledMode();
         } else if ("touch".equalsIgnoreCase(tab)) {
             openTouchGridMode();
+        } else if ("ghost_touch".equalsIgnoreCase(tab)) {
+            openGhostTouchVerifyMode();
         } else if ("sensors".equalsIgnoreCase(tab)) {
             showDashboardMode(card3Sensors);
         } else if ("earpiece".equalsIgnoreCase(tab)) {
@@ -488,6 +504,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         cameraLiveOpenPassed = null;
         cameraLiveOpenedCount = 0;
         cameraLiveError = "";
+        wirelessGhostTouchVerified = null;
+        wirelessGhostTouchEvents = 0;
 
         refreshDashboardLabels();
         scheduleTelemetrySync(true);
@@ -586,6 +604,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
 
         gpuRenderer = probeGpuRendererEgl();
+        probeWidevineDrm();
+        probeUserCaCerts();
 
         Display display = getWindowManager().getDefaultDisplay();
         DisplayMetrics dm = new DisplayMetrics();
@@ -791,6 +811,72 @@ public class MainActivity extends Activity implements SensorEventListener {
         rootContainer.addView(touchGridView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         enterImmersiveFullscreen(true);
+    }
+
+    private void openGhostTouchVerifyMode() {
+        rootContainer.removeAllViews();
+        rootContainer.addView(ghostTouchView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        enterImmersiveFullscreen(false);
+        ghostTouchView.startSession();
+    }
+
+    private void probeWidevineDrm() {
+        MediaDrm drm = null;
+        try {
+            UUID widevineUuid = new UUID(0xEDEF8BA979D64ACEL, 0xA3C827DCD51D21EDL);
+            if (!MediaDrm.isCryptoSchemeSupported(widevineUuid)) return;
+            drm = new MediaDrm(widevineUuid);
+            String lvl = drm.getPropertyString("securityLevel");
+            String sysId = drm.getPropertyString("systemId");
+            widevineLevel = lvl != null ? lvl.trim() : "";
+            widevineSystemId = sysId != null ? sysId.trim() : "";
+        } catch (Throwable ignored) {
+            widevineLevel = "";
+            widevineSystemId = "";
+        } finally {
+            if (drm != null) {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        drm.close();
+                    } else {
+                        drm.release();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private void probeUserCaCerts() {
+        userCaCertCount = 0;
+        userCaCertSubjects.clear();
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidCAStore");
+            ks.load(null, null);
+            Enumeration<String> aliases = ks.aliases();
+            while (aliases != null && aliases.hasMoreElements()) {
+                String alias = aliases.nextElement();
+                if (alias != null && alias.startsWith("user:")) {
+                    userCaCertCount++;
+                    if (userCaCertSubjects.size() < 10) {
+                        try {
+                            Certificate cert = ks.getCertificate(alias);
+                            if (cert instanceof X509Certificate) {
+                                String subj = ((X509Certificate) cert).getSubjectX500Principal().getName();
+                                if (subj != null && !subj.trim().isEmpty()) {
+                                    userCaCertSubjects.add(subj.trim().length() > 120
+                                            ? subj.trim().substring(0, 120)
+                                            : subj.trim());
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void showDashboardMode(final View scrollToCard) {
@@ -2722,6 +2808,20 @@ public class MainActivity extends Activity implements SensorEventListener {
             if (attestationChain != null) json.put("attestationChain", attestationChain);
             if (!attestationChallengeHex.isEmpty()) json.put("attestationChallenge", attestationChallengeHex);
             if (!attestationError.isEmpty()) json.put("attestationError", attestationError);
+
+            // v3.5.0 Widevine DRM, User CA Certificates & Wireless Ghost-Touch Verification
+            if (!widevineLevel.isEmpty()) json.put("widevineLevel", widevineLevel);
+            if (!widevineSystemId.isEmpty()) json.put("widevineSystemId", widevineSystemId);
+            json.put("userCaCertCount", userCaCertCount);
+            if (!userCaCertSubjects.isEmpty()) {
+                JSONArray caArr = new JSONArray();
+                for (String s : userCaCertSubjects) caArr.put(s);
+                json.put("userCaCertSubjects", caArr);
+            }
+            if (wirelessGhostTouchVerified != null) {
+                json.put("wirelessGhostTouchVerified", wirelessGhostTouchVerified.booleanValue());
+            }
+            json.put("wirelessGhostTouchEvents", wirelessGhostTouchEvents);
         } catch (Exception ignored) {
         }
         return json;
@@ -3095,6 +3195,184 @@ public class MainActivity extends Activity implements SensorEventListener {
             invalidate();
             scheduleTelemetrySync(false);
             return true;
+        }
+    }
+
+    /**
+     * 10-second On-Battery Contactless Ghost-Touch Verification View (eliminates USB cable grounding noise).
+     */
+    private class GhostTouchVerifyView extends FrameLayout {
+        private final TextView tvTitle;
+        private final TextView tvCounter;
+        private final TextView tvSub;
+        private final Button btnBack;
+        private volatile boolean sessionActive = false;
+        private volatile boolean listening = false;
+        private volatile boolean finished = false;
+        private volatile int detectedEvents = 0;
+
+        GhostTouchVerifyView(Context ctx) {
+            super(ctx);
+            setBackgroundColor(Color.parseColor("#070B12"));
+
+            LinearLayout box = new LinearLayout(ctx);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setGravity(Gravity.CENTER);
+            box.setPadding(dp(22), dp(28), dp(22), dp(28));
+
+            tvTitle = new TextView(ctx);
+            tvTitle.setTextColor(Color.WHITE);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f);
+            tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            tvTitle.setGravity(Gravity.CENTER);
+            box.addView(tvTitle);
+
+            tvCounter = new TextView(ctx);
+            tvCounter.setTextColor(Color.parseColor("#38BDF8"));
+            tvCounter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f);
+            tvCounter.setTypeface(Typeface.DEFAULT_BOLD);
+            tvCounter.setGravity(Gravity.CENTER);
+            tvCounter.setPadding(0, dp(16), 0, dp(12));
+            box.addView(tvCounter);
+
+            tvSub = new TextView(ctx);
+            tvSub.setTextColor(Color.parseColor("#CBD5E1"));
+            tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            tvSub.setGravity(Gravity.CENTER);
+            tvSub.setPadding(0, 0, 0, dp(24));
+            box.addView(tvSub);
+
+            btnBack = styledButton("Panele Dön", "#334155");
+            btnBack.setOnClickListener(v -> {
+                sessionActive = false;
+                listening = false;
+                showDashboardMode(card2Touch);
+            });
+            box.addView(btnBack);
+
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.CENTER;
+            addView(box, lp);
+        }
+
+        void startSession() {
+            sessionActive = true;
+            listening = false;
+            finished = false;
+            detectedEvents = 0;
+            wirelessGhostTouchVerified = null;
+            wirelessGhostTouchEvents = 0;
+            btnBack.setVisibility(View.VISIBLE);
+            btnBack.setText("İptal / Panele Dön");
+
+            new Thread(() -> {
+                try {
+                    // Wait up to 30 s for USB cable to be unplugged
+                    int waitSec = 30;
+                    while (sessionActive && readBatterySnapshot()[3] == 1 && waitSec > 0) {
+                        final int w = waitSec;
+                        mainHandler.post(() -> {
+                            tvTitle.setText("USB Kablosunu ŞİMDİ Çıkarın");
+                            tvCounter.setTextColor(Color.parseColor("#F59E0B"));
+                            tvCounter.setText(w + " sn");
+                            tvSub.setText("Kablo kaynaklı paraziti elemek için telefonu pilden çalıştırıp masaya bırakacağız. Kabloyu çekince 10 sn geri sayım otomatik başlar.");
+                        });
+                        Thread.sleep(1000);
+                        waitSec--;
+                    }
+                    if (!sessionActive) return;
+
+                    // 1.5 s settle window so placing the phone down doesn't count as ghost touch
+                    mainHandler.post(() -> {
+                        btnBack.setVisibility(View.INVISIBLE);
+                        tvTitle.setText("Telefonu Masaya Bırakın");
+                        tvCounter.setTextColor(Color.parseColor("#38BDF8"));
+                        tvCounter.setText("Hazır...");
+                        tvSub.setText("Ekrana hiç dokunmayın — 10 saniyelik ölçüm başlıyor.");
+                    });
+                    Thread.sleep(1500);
+                    if (!sessionActive) return;
+
+                    detectedEvents = 0;
+                    listening = true;
+                    for (int s = 10; s > 0 && sessionActive; s--) {
+                        final int rem = s;
+                        final int evCount = detectedEvents;
+                        mainHandler.post(() -> {
+                            tvTitle.setText("Ekrana Hiç Dokunmayın");
+                            tvCounter.setTextColor(evCount > 0 ? Color.parseColor("#EF4444") : Color.parseColor("#38BDF8"));
+                            tvCounter.setText(rem + " sn");
+                            tvSub.setText(evCount > 0
+                                    ? "Pilde " + evCount + " adet kendiliğinden dokunma algılandı!"
+                                    : "Pilde temassız kontrol sürüyor (0 dokunma)...");
+                        });
+                        Thread.sleep(1000);
+                    }
+                    listening = false;
+                    if (!sessionActive) return;
+
+                    finished = true;
+                    wirelessGhostTouchEvents = detectedEvents;
+                    wirelessGhostTouchVerified = true;
+                    scheduleTelemetrySync(true);
+
+                    try {
+                        if (vibrator != null) {
+                            vibrator.vibrate(VibrationEffect.createOneShot(250, VibrationEffect.DEFAULT_AMPLITUDE));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+
+                    final boolean clean = (detectedEvents == 0);
+                    final int finalEvents = detectedEvents;
+                    mainHandler.post(() -> {
+                        btnBack.setVisibility(View.VISIBLE);
+                        btnBack.setText("Panele Dön");
+                        tvTitle.setText(clean ? "Pilde Doğrulama: TEMİZ ✅" : "HAYALET DOKUNMA DOĞRULANDI ❌");
+                        tvCounter.setTextColor(clean ? Color.parseColor("#4ADE80") : Color.parseColor("#EF4444"));
+                        tvCounter.setText(clean ? "0 Dokunma" : finalEvents + " Dokunma");
+                        tvSub.setText(clean
+                                ? "USB kablosu çekiliyken 10 saniye boyunca hiç kendiliğinden dokunma olmadı. Önceki uyarı kablo/topraklama parazitinden kaynaklanıyordu.\n\nUSB kablosunu tekrar takın — sonuç bilgisayara aktarılacak."
+                                : "USB kablosu çekiliyken bile ekranda " + finalEvents + " adet kendiliğinden dokunma oluştu. Dokunmatik panel arızalı olabilir.\n\nUSB kablosunu tekrar takın — sonuç bilgisayara aktarılacak.");
+                    });
+
+                    // Wait up to 45 s for cable re-plug so we push fresh telemetry immediately
+                    for (int r = 45; r > 0 && sessionActive; r--) {
+                        if (readBatterySnapshot()[3] == 1) {
+                            Thread.sleep(1200);
+                            scheduleTelemetrySync(true);
+                            break;
+                        }
+                        Thread.sleep(1000);
+                    }
+                } catch (InterruptedException ignored) {
+                }
+            }, "SamCheckGhostTouch").start();
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            if (listening) {
+                int act = ev.getActionMasked();
+                if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN) {
+                    detectedEvents++;
+                }
+                return true;
+            }
+            return super.onInterceptTouchEvent(ev);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (listening) {
+                int act = ev.getActionMasked();
+                if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN) {
+                    detectedEvents++;
+                }
+                return true;
+            }
+            return super.onTouchEvent(ev);
         }
     }
 }

@@ -1,0 +1,11 @@
+SamCheck TAC Reference Dataset Notice
+=====================================
+
+The file `resources/tacdb-samsung.json` incorporates Type Allocation Code (TAC)
+reference entries derived from the Osmocom TACDB project (http://tacdb.osmocom.org/),
+licensed under the Creative Commons Attribution-ShareAlike 3.0 Unported License
+(CC-BY-SA 3.0: https://creativecommons.org/licenses/by-sa/3.0/), supplemented with
+publicly documented Samsung Galaxy 2024-2026 TAC prefixes.
+
+In accordance with CC-BY-SA 3.0 ShareAlike terms, this TAC data file is kept as
+an open, separate data asset with attribution rather than merged into closed code.

@@ -227,6 +227,65 @@ export interface DeviceDisplayHardware {
   hasLightSensor: boolean;
   hasGyroscope: boolean;
   hasBarometer: boolean;
+  /** Hardware GPU renderer line from `dumpsys SurfaceFlinger` (cannot be faked by getprop) */
+  gpuGlesLine?: string | null;
+  /** Touch controller name & multitouch slot capacity from `getevent -lp` */
+  kernelTouchControllerName?: string | null;
+  kernelMaxTouchSlots?: number | null;
+  hasSPenSwitch?: boolean;
+  hasLidSwitch?: boolean;
+  hasHeadphoneSwitch?: boolean;
+}
+
+export interface DevicePrivacyAudit {
+  readOk: boolean;
+  suspiciousAccessibilityServices: string[];
+  suspiciousNotificationListeners: string[];
+  suspiciousDeviceAdmins: string[];
+  alwaysOnVpnApp: string | null;
+  secondaryUsers: string[];
+  sideloadedPackages: string[];
+  stalkerwareMatches: string[];
+  wirelessAdbEnabled: boolean;
+  fmmUnlockRecovery: boolean | null;
+  fmmCommunityFinding: boolean | null;
+}
+
+export interface KernelKeyProgress {
+  downCount: number;
+  upCount: number;
+  pressedOk: boolean;
+  stuckDown: boolean;
+}
+
+export interface KernelInputSessionState {
+  mode: 'idle' | 'keys' | 'ghost_touch';
+  running: boolean;
+  completed: boolean;
+  serial: string | null;
+  startedAtMs: number;
+  durationMs: number;
+  remainingSec: number;
+  touchDevicePath: string | null;
+  touchControllerName: string | null;
+  maxTouchSlots: number | null;
+  keys: {
+    volumeUp: KernelKeyProgress;
+    volumeDown: KernelKeyProgress;
+    power: KernelKeyProgress;
+  };
+  switches: {
+    sPenSupported: boolean;
+    sPenToggled: boolean;
+    lidSupported: boolean;
+    lidToggled: boolean;
+    headphoneSupported: boolean;
+    headphoneToggled: boolean;
+  };
+  ghostTouchEvents: number;
+  /** pass = 0 events, needs_wireless_verify = >=1 events while on USB (rule out cable noise) */
+  ghostTouchVerdict: 'pending' | 'pass' | 'needs_wireless_verify' | 'error';
+  message: string;
 }
 
 /** Signed-in accounts (types only, never names). Google = FRP lock, Samsung = Reactivation Lock. */
@@ -283,6 +342,7 @@ export interface DeviceInspectionReport {
   connectivity?: DeviceConnectivity;
   accounts?: DeviceAccounts | null;
   stability?: DeviceStability | null;
+  privacyAudit?: DevicePrivacyAudit | null;
   findings: SmartRiskFinding[];
 }
 
@@ -303,6 +363,7 @@ export type ForcedTestActionType =
   | 'apk_torch_test'
   | 'apk_barometer_test'
   | 'apk_auto_stress_test'
+  | 'apk_ghost_touch_test'
   | 'open_factory_dialer'
   | 'open_imei_dialer';
 
@@ -441,6 +502,14 @@ export interface CompanionApkTelemetry {
   attestationChain?: string[];
   attestationChallenge?: string;
   attestationError?: string;
+
+  // v3.3.2 / Faz 2 APK additions
+  widevineLevel?: string | null;
+  widevineSystemId?: string | null;
+  userCaCertCount?: number;
+  userCaCertSubjects?: string[];
+  wirelessGhostTouchVerified?: boolean | null;
+  wirelessGhostTouchEvents?: number;
 
   updatedAtIso: string;
 }

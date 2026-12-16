@@ -4,6 +4,7 @@ import {
   DeviceScreenshotResult,
   ForcedActionResult,
   ForcedTestActionType,
+  KernelInputSessionState,
   PackageScanResult,
   ToolboxActionType,
 } from '../src/shared/types';
@@ -18,6 +19,10 @@ export interface SamCheckElectronApi {
     suggestedFileName: string
   ) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
   scanPackages: () => Promise<PackageScanResult>;
+  startKernelKeyTest: () => Promise<KernelInputSessionState>;
+  startKernelGhostTouchTest: () => Promise<KernelInputSessionState>;
+  pollKernelInputTest: () => Promise<KernelInputSessionState>;
+  stopKernelInputTest: () => Promise<KernelInputSessionState>;
   openEdevletWindow: (imei?: string) => Promise<{ opened: boolean; copiedImei: string | null }>;
   openExternalUrl: (url: string) => Promise<void>;
   exportReportPdf: (
@@ -49,6 +54,10 @@ const api: SamCheckElectronApi = {
   saveScreenshot: (dataUrl: string, suggestedFileName: string) =>
     ipcRenderer.invoke('samcheck:save-screenshot', dataUrl, suggestedFileName),
   scanPackages: () => ipcRenderer.invoke('samcheck:scan-packages'),
+  startKernelKeyTest: () => ipcRenderer.invoke('samcheck:start-kernel-keys'),
+  startKernelGhostTouchTest: () => ipcRenderer.invoke('samcheck:start-ghost-touch'),
+  pollKernelInputTest: () => ipcRenderer.invoke('samcheck:poll-kernel-input'),
+  stopKernelInputTest: () => ipcRenderer.invoke('samcheck:stop-kernel-input'),
   openEdevletWindow: (imei?: string) => ipcRenderer.invoke('samcheck:open-edevlet-window', imei),
   openExternalUrl: (url: string) => ipcRenderer.invoke('samcheck:open-external', url),
   exportReportPdf: (suggestedFileName: string, reportJson?: string) =>

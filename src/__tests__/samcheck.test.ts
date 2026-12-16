@@ -3,7 +3,9 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BatteryDetailsView } from '../components/BatteryDetailsView';
 import { ConnectionGuide } from '../components/ConnectionGuide';
+import { PhysicalChecklist } from '../components/PhysicalChecklist';
 import { ReportSheet } from '../components/ReportSheet';
+import { ToolboxView } from '../components/ToolboxView';
 import { VerificationReportView } from '../components/VerificationReportView';
 import {
   classifyOrigin,
@@ -52,6 +54,16 @@ import {
   TELEMETRY_SESSION_TOKEN,
   validateTelemetryRequest,
 } from '../../electron/phoneTestServer';
+import {
+  KernelInputTracker,
+  parseGeteventDevices,
+  parseGeteventLine,
+} from '../../electron/inputEventService';
+import {
+  isTrustedSystemOrAllowlistedPkg,
+  parsePrivacyAuditOutput,
+} from '../../electron/privacyAuditService';
+import { isCorruptOrTestImei, verifyImeiTacAgainstModel } from '../shared/tacDatabase';
 
 const ALL_PASSED_CHECKS = DEFAULT_PHYSICAL_CHECKS.map((item) => ({ ...item, status: 'pass' as const }));
 
@@ -1152,5 +1164,421 @@ Current Battery Service state:
     expect(verifyHtml).toContain('Anakart RF Kalibrasyon Tarihi');
     expect(verifyHtml).toContain('Resmi Yazılım (FOTA)');
     expect(verifyHtml).toContain('Sistem Kararlılığı');
+  });
+});
+
+describe('Faz 2 (v3.5.0): kernel getevent, Widevine/GPU/TAC/EFS & privacy/stalkerware audit', () => {
+  it('TASK-008: parses getevent -lp devices, tracks DOWN+UP & stuck keys, hardware switches, and 15s ghost-touch flow', () => {
+    const rawLp = `
+add device 1: /dev/input/event2
+  name:     "gpio_keys"
+  events:
+    KEY (0001): KEY_VOLUMEDOWN  KEY_VOLUMEUP  KEY_POWER
+    SW  (0005): SW_LID*
+add device 2: /dev/input/event4
+  name:     "sec_touchscreen"
+  events:
+    KEY (0001): BTN_TOUCH
+    ABS (0003): ABS_MT_SLOT           : value 0, min 0, max 9, fuzz 0, flat 0, resolution 0
+                ABS_MT_TRACKING_ID    : value 0, min 0, max 65535, fuzz 0, flat 0, resolution 0
+add device 3: /dev/input/event5
+  name:     "sec_e-pen"
+  events:
+    SW  (0005): SW_PEN_INSERTED*
+`;
+    const inv = parseGeteventDevices(rawLp);
+    expect(inv.keyDevicePaths).toContain('/dev/input/event2');
+    expect(inv.touchDevicePath).toBe('/dev/input/event4');
+    expect(inv.touchControllerName).toBe('sec_touchscreen');
+    expect(inv.maxTouchSlots).toBe(10);
+    expect(inv.hasSPenSwitch).toBe(true);
+    expect(inv.hasLidSwitch).toBe(true);
+    expect(inv.hasHeadphoneSwitch).toBe(false);
+
+    // Key tracker: Vol+ & Vol- press+release ok, Power pressed but stuck down
+    const keyTracker = new KernelInputTracker('keys', inv);
+    keyTracker.feedLine('[  100.100] /dev/input/event2: EV_KEY       KEY_VOLUMEUP         DOWN');
+    keyTracker.feedLine('[  100.200] /dev/input/event2: EV_KEY       KEY_VOLUMEUP         UP');
+    keyTracker.feedLine('[  100.300] /dev/input/event2: EV_KEY       KEY_VOLUMEDOWN       DOWN');
+    keyTracker.feedLine('[  100.400] /dev/input/event2: EV_KEY       KEY_VOLUMEDOWN       UP');
+    keyTracker.feedLine('[  100.500] /dev/input/event2: EV_KEY       KEY_POWER            DOWN');
+    keyTracker.feedLine('[  100.600] /dev/input/event5: EV_SW        SW_PEN_INSERTED      00000000');
+
+    const keySnap = keyTracker.snapshot({
+      serial: 'TESTSER',
+      running: false,
+      completed: true,
+      startedAtMs: 0,
+      durationMs: 25_000,
+    });
+    expect(keySnap.keys.volumeUp.pressedOk).toBe(true);
+    expect(keySnap.keys.volumeDown.pressedOk).toBe(true);
+    expect(keySnap.keys.power.stuckDown).toBe(true);
+    expect(keySnap.switches.sPenToggled).toBe(true);
+    expect(keySnap.message).toContain('Güç');
+    expect(keySnap.message).toContain('takılı');
+
+    // Ghost-touch tracker: clean vs USB touch -> needs_wireless_verify
+    const cleanGhost = new KernelInputTracker('ghost_touch', inv);
+    const cleanSnap = cleanGhost.snapshot({
+      serial: 'TESTSER',
+      running: false,
+      completed: true,
+      startedAtMs: 0,
+      durationMs: 15_000,
+    });
+    expect(cleanSnap.ghostTouchVerdict).toBe('pass');
+
+    const noisyGhost = new KernelInputTracker('ghost_touch', inv);
+    noisyGhost.feedLine('[  200.100] /dev/input/event4: EV_KEY       BTN_TOUCH            DOWN');
+    const noisySnap = noisyGhost.snapshot({
+      serial: 'TESTSER',
+      running: false,
+      completed: true,
+      startedAtMs: 0,
+      durationMs: 15_000,
+    });
+    expect(noisySnap.ghostTouchEvents).toBe(1);
+    expect(noisySnap.ghostTouchVerdict).toBe('needs_wireless_verify');
+    expect(parseGeteventLine('[  200.100] EV_KEY       BTN_TOUCH            DOWN')?.code).toBe('BTN_TOUCH');
+
+    // Risk engine: confirmed wireless ghost touch -> critical; clean wireless verify -> positive
+    const base = createDemoReport('clean-tr-s24u');
+    const teleBase = {
+      updatedAtMs: Date.now(),
+      liveHz: 120,
+      physicalInches: 6.8,
+      xdpi: 500,
+      ydpi: 500,
+      isHdrSupported: true,
+      isWideColorGamut: true,
+      hasJazzhandMultitouch: true,
+      completedColorSteps: 6,
+      amoledPass: null as boolean | null,
+      maxTouchPoints: 10,
+      edgeCoveragePercent: 100,
+      touchGridPassed: true,
+      touchPass: null as boolean | null,
+      proximityPassed: true,
+      lightPassed: true,
+      currentLux: 200,
+      gyroPassed: true,
+      accelPassed: true,
+      sensorsPass: null as boolean | null,
+      earpiecePlayed: true,
+      speakerPlayed: true,
+      audioPass: null as boolean | null,
+      micPassed: true,
+      maxMicDb: 68,
+      micVerdict: null as boolean | null,
+      volumeUpPressed: true,
+      volumeDownPressed: true,
+      vibrationTriggered: true,
+      keysVibPass: null as boolean | null,
+      cameraModuleCount: 5,
+      hasHardwareOis: true,
+      torchTested: true,
+      cameraTorchPass: null as boolean | null,
+      hasBarometer: true,
+      currentHpa: 1012,
+      maxDeltaHpa: 1.8,
+      barometerSealPassed: true,
+      bodySealPass: null as boolean | null,
+      updatedAtIso: new Date().toISOString(),
+    };
+    const confirmedGhost = evaluateDeviceRisks({
+      ...base,
+      apkTelemetry: { ...teleBase, wirelessGhostTouchVerified: true, wirelessGhostTouchEvents: 3 },
+    });
+    expect(confirmedGhost.findings.some((f) => f.id === 'ghost-touch-confirmed')).toBe(true);
+    expect(confirmedGhost.verdict).toBe('risky');
+
+    const cleanWireless = evaluateDeviceRisks({
+      ...base,
+      apkTelemetry: { ...teleBase, wirelessGhostTouchVerified: true, wirelessGhostTouchEvents: 0 },
+    });
+    expect(cleanWireless.findings.some((f) => f.id === 'ghost-touch-clean')).toBe(true);
+  });
+
+  it('TASK-009: detects replica GPU, low multitouch slots, and Widevine L3 false-alarm protection (Knox 0x0 vs 0x1)', () => {
+    const base = createDemoReport('clean-tr-s24u');
+    const teleBase = {
+      updatedAtMs: Date.now(),
+      liveHz: 120,
+      physicalInches: 6.8,
+      xdpi: 500,
+      ydpi: 500,
+      isHdrSupported: true,
+      isWideColorGamut: true,
+      hasJazzhandMultitouch: true,
+      completedColorSteps: 6,
+      amoledPass: null as boolean | null,
+      maxTouchPoints: 10,
+      edgeCoveragePercent: 100,
+      touchGridPassed: true,
+      touchPass: null as boolean | null,
+      proximityPassed: true,
+      lightPassed: true,
+      currentLux: 200,
+      gyroPassed: true,
+      accelPassed: true,
+      sensorsPass: null as boolean | null,
+      earpiecePlayed: true,
+      speakerPlayed: true,
+      audioPass: null as boolean | null,
+      micPassed: true,
+      maxMicDb: 68,
+      micVerdict: null as boolean | null,
+      volumeUpPressed: true,
+      volumeDownPressed: true,
+      vibrationTriggered: true,
+      keysVibPass: null as boolean | null,
+      cameraModuleCount: 5,
+      hasHardwareOis: true,
+      torchTested: true,
+      cameraTorchPass: null as boolean | null,
+      hasBarometer: true,
+      currentHpa: 1012,
+      maxDeltaHpa: 1.8,
+      barometerSealPassed: true,
+      bodySealPass: null as boolean | null,
+      updatedAtIso: new Date().toISOString(),
+    };
+
+    // Flagship S24 Ultra with PowerVR GE8320 GPU -> replica critical finding
+    const replicaEval = evaluateDeviceRisks({
+      ...base,
+      displayHardware: {
+        ...base.displayHardware,
+        gpuGlesLine: 'Imagination Technologies, PowerVR Rogue GE8320, OpenGL ES 3.2',
+        kernelMaxTouchSlots: 2,
+      },
+    });
+    expect(replicaEval.findings.some((f) => f.id === 'replica-gpu-mismatch')).toBe(true);
+    expect(replicaEval.findings.some((f) => f.id === 'low-multitouch-slots')).toBe(true);
+    expect(replicaEval.verdict).toBe('risky');
+
+    // Widevine L3 with Knox 0x0 + locked bootloader -> warning ONLY (Play System Update advice), NOT tampering
+    const l3Safe = evaluateDeviceRisks({
+      ...base,
+      security: { ...base.security, knoxTripped: false, bootloaderLocked: true },
+      apkTelemetry: { ...teleBase, widevineLevel: 'L3' },
+    });
+    expect(l3Safe.findings.some((f) => f.id === 'widevine-l3-play-update')).toBe(true);
+    expect(l3Safe.findings.some((f) => f.id === 'widevine-l3-tampered')).toBe(false);
+
+    // Widevine L3 with Knox 0x1 -> critical tampering
+    const l3Tampered = evaluateDeviceRisks({
+      ...base,
+      security: { ...base.security, knoxTripped: true, bootloaderLocked: false },
+      apkTelemetry: { ...teleBase, widevineLevel: 'L3' },
+    });
+    expect(l3Tampered.findings.some((f) => f.id === 'widevine-l3-tampered')).toBe(true);
+  });
+
+  it('TASK-010: verifies IMEI TAC against Samsung model (Nokia/Samsung mismatch, corrupt 004999, unknown neutral) and EFS corruption', () => {
+    const makeLuhnImei = (tac8: string, snr6 = '123456'): string => {
+      const base14 = `${tac8}${snr6}`;
+      let sum = 0;
+      for (let i = 0; i < 14; i++) {
+        let d = parseInt(base14[i], 10);
+        if (i % 2 === 1) {
+          d *= 2;
+          if (d > 9) d -= 9;
+        }
+        sum += d;
+      }
+      const check = (10 - (sum % 10)) % 10;
+      return `${base14}${check}`;
+    };
+
+    expect(isCorruptOrTestImei('004999010640000')).toBe(true);
+    expect(isCorruptOrTestImei('000000000000000')).toBe(true);
+    expect(isCorruptOrTestImei(makeLuhnImei('35001604'))).toBe(false);
+
+    // Matching S24 Ultra TAC (35001604)
+    expect(verifyImeiTacAgainstModel(makeLuhnImei('35001604'), 'SM-S928B/DS').status).toBe('matched');
+    // Old Nokia 105 TAC (35197706) planted onto S24 Ultra -> mismatch
+    const nokiaImei = makeLuhnImei('35197706');
+    const nokiaRes = verifyImeiTacAgainstModel(nokiaImei, 'SM-S928B/DS');
+    expect(nokiaRes.status).toBe('mismatch');
+    expect(nokiaRes.matchedBrand).toBe('Nokia');
+    // Old Samsung J7 TAC (35896107) planted onto S24 Ultra -> mismatch
+    const j7Res = verifyImeiTacAgainstModel(makeLuhnImei('35896107'), 'SM-S928B/DS');
+    expect(j7Res.status).toBe('mismatch');
+    expect(j7Res.matchedModel).toContain('J7');
+    // Corrupt/test 004999 -> corrupt_test_imei
+    expect(verifyImeiTacAgainstModel('004999010640000', 'SM-S928B/DS').status).toBe('corrupt_test_imei');
+    // Brand-new unknown TAC -> unknown (neutral, zero false alarm)
+    const unknownImei = makeLuhnImei('35998877');
+    expect(verifyImeiTacAgainstModel(unknownImei, 'SM-S948B/DS').status).toBe('unknown');
+
+    const base = createDemoReport('clean-tr-s24u');
+    const nokiaPlanted = evaluateDeviceRisks({
+      ...base,
+      identity: { ...base.identity, imei1: nokiaImei },
+    });
+    expect(nokiaPlanted.findings.some((f) => f.id === 'imei-tac-model-mismatch')).toBe(true);
+    expect(nokiaPlanted.verdict).toBe('risky');
+
+    const efsCorrupt = evaluateDeviceRisks({
+      ...base,
+      identity: { ...base.identity, imei1: '004999010640000', basebandVersion: 'unknown' },
+    });
+    expect(efsCorrupt.findings.some((f) => f.id === 'efs-modem-corruption')).toBe(true);
+
+    // Unknown future TAC does NOT create false alarm
+    const unknownTac = evaluateDeviceRisks({
+      ...base,
+      identity: { ...base.identity, imei1: unknownImei },
+    });
+    expect(unknownTac.findings.some((f) => f.id === 'imei-tac-model-mismatch')).toBe(false);
+    expect(unknownTac.findings.some((f) => f.id === 'efs-modem-corruption')).toBe(false);
+  });
+
+  it('TASK-011: audits stalkerware, allowlists password managers, checks Wireless ADB/FMM/User CA/CVE-2026-21039 & renders UI', () => {
+    expect(isTrustedSystemOrAllowlistedPkg('com.x8bit.bitwarden')).toBe(true);
+    expect(isTrustedSystemOrAllowlistedPkg('com.agilebits.onepassword')).toBe(true);
+    expect(isTrustedSystemOrAllowlistedPkg('com.samsung.android.app.talkback')).toBe(true);
+    expect(isTrustedSystemOrAllowlistedPkg('com.spy.hidden.tracker')).toBe(false);
+
+    const audit = parsePrivacyAuditOutput({
+      rawAccessibility: 'com.x8bit.bitwarden/com.x8bit.bitwarden.Accessibility:com.spy.hidden.tracker/.Svc',
+      rawNotificationListeners: 'com.google.android.apps.nexuslauncher/.Notif:com.rogue.reader/.Listener',
+      rawDevicePolicy:
+        'Enabled Device Admins (User 0):\n  ComponentInfo{com.spy.hidden.tracker/.AdminReceiver}\n  ComponentInfo{com.google.android.gms/.mdm.receivers.MdmDeviceAdminReceiver}',
+      rawAlwaysOnVpn: 'com.weird.proxy',
+      rawUsers: 'Users:\n  UserInfo{0:Sahip:c13} running\n  UserInfo{10:Is Profili:1030} running',
+      rawThirdPartyInstallers:
+        'package:com.mspy.android installer=null\npackage:com.x8bit.bitwarden installer=com.android.vending\npackage:com.sideload.unknown installer=com.google.android.packageinstaller',
+      rawAdbWifi: '1',
+      rawFmmUnlock: '1',
+      rawFmmCommunity: '1',
+    });
+    // Bitwarden is allowlisted, spy tracker is flagged
+    expect(audit.suspiciousAccessibilityServices).toEqual(['com.spy.hidden.tracker']);
+    expect(audit.suspiciousNotificationListeners).toEqual(['com.rogue.reader']);
+    expect(audit.suspiciousDeviceAdmins).toEqual(['com.spy.hidden.tracker']);
+    expect(audit.alwaysOnVpnApp).toBe('com.weird.proxy');
+    expect(audit.wirelessAdbEnabled).toBe(true);
+    expect(audit.fmmUnlockRecovery).toBe(true);
+    expect(audit.secondaryUsers).toHaveLength(1);
+    expect(audit.stalkerwareMatches.some((s) => s.includes('com.mspy.android'))).toBe(true);
+    expect(audit.sideloadedPackages).toContain('com.sideload.unknown');
+    expect(audit.sideloadedPackages).not.toContain('com.x8bit.bitwarden');
+
+    const base = createDemoReport('clean-tr-s24u');
+    const riskyPrivacy = evaluateDeviceRisks({
+      ...base,
+      software: { ...base.software, securityPatchDate: '2025-11-01' },
+      privacyAudit: audit,
+      apkTelemetry: {
+        updatedAtMs: Date.now(),
+        liveHz: 120,
+        physicalInches: 6.8,
+        xdpi: 500,
+        ydpi: 500,
+        isHdrSupported: true,
+        isWideColorGamut: true,
+        hasJazzhandMultitouch: true,
+        completedColorSteps: 6,
+        amoledPass: null,
+        maxTouchPoints: 10,
+        edgeCoveragePercent: 100,
+        touchGridPassed: true,
+        touchPass: null,
+        proximityPassed: true,
+        lightPassed: true,
+        currentLux: 200,
+        gyroPassed: true,
+        accelPassed: true,
+        sensorsPass: null,
+        earpiecePlayed: true,
+        speakerPlayed: true,
+        audioPass: null,
+        micPassed: true,
+        maxMicDb: 68,
+        micVerdict: null,
+        volumeUpPressed: true,
+        volumeDownPressed: true,
+        vibrationTriggered: true,
+        keysVibPass: null,
+        cameraModuleCount: 5,
+        hasHardwareOis: true,
+        torchTested: true,
+        cameraTorchPass: null,
+        hasBarometer: true,
+        currentHpa: 1012,
+        maxDeltaHpa: 1.8,
+        barometerSealPassed: true,
+        bodySealPass: null,
+        updatedAtIso: new Date().toISOString(),
+        widevineLevel: 'L1',
+        userCaCertCount: 1,
+        userCaCertSubjects: ['CN=ProxyCorp Root CA'],
+      },
+    });
+    expect(riskyPrivacy.findings.some((f) => f.id === 'stalkerware-detected')).toBe(true);
+    expect(riskyPrivacy.findings.some((f) => f.id === 'privacy-suspicious-access')).toBe(true);
+    expect(riskyPrivacy.findings.some((f) => f.id === 'wireless-adb-enabled')).toBe(true);
+    expect(riskyPrivacy.findings.some((f) => f.id === 'samsung-find-remote-unlock')).toBe(true);
+    expect(riskyPrivacy.findings.some((f) => f.id === 'user-ca-mitm-cert')).toBe(true);
+    expect(riskyPrivacy.findings.some((f) => f.id === 'cve-2026-21039-patch-advisory')).toBe(true);
+
+    // Render checks for PhysicalChecklist, ToolboxView, VerificationReportView & ReportSheet
+    const reportWithPrivacy = { ...base, privacyAudit: audit, findings: riskyPrivacy.findings };
+    const checklistHtml = renderToStaticMarkup(
+      React.createElement(PhysicalChecklist, {
+        items: ALL_PASSED_CHECKS,
+        expertNote: '',
+        isDemo: false,
+        hasBarometer: true,
+        onUpdateStatus: () => {},
+        onUpdateNote: () => {},
+        onReset: () => {},
+        onRefreshDevice: () => {},
+      })
+    );
+    expect(checklistHtml).toContain('Çekirdek Tuş Testi');
+    expect(checklistHtml).toContain('15 sn Hayalet Dokunma');
+
+    const toolboxHtml = renderToStaticMarkup(
+      React.createElement(ToolboxView, {
+        report: reportWithPrivacy,
+        imei1: '',
+        imei2: '',
+        btkStatus: 'unchecked',
+        onUpdateImei1: () => {},
+        onUpdateImei2: () => {},
+        onUpdateBtkStatus: () => {},
+        pkgResult: null,
+        pkgBusy: false,
+        onScanPackages: () => {},
+      })
+    );
+    expect(toolboxHtml).toContain('Otomatik Gizlilik');
+
+    const verifyHtml = renderToStaticMarkup(
+      React.createElement(VerificationReportView, {
+        report: reportWithPrivacy,
+        physicalChecks: ALL_PASSED_CHECKS,
+        imei1: '',
+        btkStatus: 'unchecked',
+        onOpenEdevlet: () => {},
+        onOpenReportModal: () => {},
+        onGoToTests: () => {},
+      })
+    );
+    expect(verifyHtml).toContain('Widevine DRM');
+    expect(verifyHtml).toContain('Gizlilik, Casus Yazılım');
+
+    const pdfHtml = renderToStaticMarkup(
+      React.createElement(ReportSheet, {
+        report: reportWithPrivacy,
+        physicalChecks: ALL_PASSED_CHECKS,
+        expertNote: '',
+      })
+    );
+    expect(pdfHtml).toContain('Gizlilik, Casus Yazılım');
   });
 });

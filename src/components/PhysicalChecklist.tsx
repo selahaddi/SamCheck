@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -11,6 +11,7 @@ import {
   Play,
   RotateCcw,
   Sparkles,
+  Square,
   Trash2,
   TriangleAlert,
   X,
@@ -20,9 +21,16 @@ import {
   ChecklistStatus,
   CompanionApkTelemetry,
   ForcedTestActionType,
+  KernelInputSessionState,
   PhysicalCheckItem,
 } from '../shared/types';
-import { triggerForcedHardwareTest } from '../lib/bridge';
+import {
+  pollKernelInputBridge,
+  startKernelGhostTouchBridge,
+  startKernelKeySessionBridge,
+  stopKernelInputBridge,
+  triggerForcedHardwareTest,
+} from '../lib/bridge';
 import { AutoMeasurement, buildAutoMeasurements, MeasurementStatus } from '../shared/apkVerdicts';
 
 interface PhysicalChecklistProps {
@@ -119,6 +127,51 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
   const [runningKey, setRunningKey] = useState<string | null>(null);
   const [bannerMsg, setBannerMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [actionFeedback, setActionFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [kernelState, setKernelState] = useState<KernelInputSessionState | null>(null);
+
+  useEffect(() => {
+    if (!kernelState?.running) return;
+    const id = window.setInterval(async () => {
+      try {
+        const next = await pollKernelInputBridge();
+        setKernelState(next);
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 400);
+    return () => window.clearInterval(id);
+  }, [kernelState?.running]);
+
+  useEffect(() => {
+    return () => {
+      void stopKernelInputBridge().catch(() => undefined);
+    };
+  }, []);
+
+  const startKernelKeys = async () => {
+    setRunningKey('kernel_keys');
+    try {
+      const st = await startKernelKeySessionBridge();
+      setKernelState(st);
+    } finally {
+      setRunningKey(null);
+    }
+  };
+
+  const startKernelGhostTouch = async () => {
+    setRunningKey('kernel_ghost_touch');
+    try {
+      const st = await startKernelGhostTouchBridge();
+      setKernelState(st);
+    } finally {
+      setRunningKey(null);
+    }
+  };
+
+  const stopKernelTest = async () => {
+    const st = await stopKernelInputBridge();
+    setKernelState(st);
+  };
 
   const tele = apkTelemetry ?? null;
   const measurements = buildAutoMeasurements(tele);
@@ -259,6 +312,116 @@ export const PhysicalChecklist: React.FC<PhysicalChecklistProps> = ({
         )}
 
         {tele && <TechnicalDetails tele={tele} />}
+
+        {/* Kernel-level key, switch & contactless ghost-touch scanner (root-free getevent) */}
+        {!isDemo && (
+          <div className="t-kernel-box" style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border-subtle, rgba(148,163,184,0.2))' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div>
+                <strong style={{ fontSize: 13.5 }}>Çekirdek Tuş &amp; Hayalet Dokunma Taraması</strong>
+                <p className="t-muted" style={{ margin: '2px 0 0', fontSize: 12.2 }}>
+                  USB penceresi çıksa bile Ses+/Ses−/Güç tuşlarını, S Pen/kapak anahtarlarını ve 15 sn temassız dokunmatik parazitini doğrudan çekirdekten okur.
+                </p>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy || Boolean(kernelState?.running)}
+                  onClick={startKernelKeys}
+                >
+                  <Play size={13} />
+                  <span>Çekirdek Tuş Testi</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy || Boolean(kernelState?.running)}
+                  onClick={startKernelGhostTouch}
+                >
+                  <Play size={13} />
+                  <span>15 sn Hayalet Dokunma</span>
+                </button>
+                {kernelState?.running && (
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={stopKernelTest}>
+                    <Square size={13} />
+                    <span>Durdur ({kernelState.remainingSec} sn)</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {kernelState && kernelState.mode !== 'idle' && (
+              <div
+                className={`forced-feedback ${
+                  kernelState.ghostTouchVerdict === 'needs_wireless_verify' ||
+                  kernelState.ghostTouchVerdict === 'error' ||
+                  kernelState.keys.volumeUp.stuckDown ||
+                  kernelState.keys.volumeDown.stuckDown ||
+                  kernelState.keys.power.stuckDown
+                    ? 'fb-warn'
+                    : 'fb-ok'
+                }`}
+                style={{ marginTop: 10 }}
+              >
+                <div>{kernelState.message}</div>
+                {kernelState.mode === 'keys' && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6, fontSize: 12.2 }}>
+                    <span>
+                      Ses +: <strong>{kernelState.keys.volumeUp.stuckDown ? 'TAKILI!' : kernelState.keys.volumeUp.pressedOk ? 'OK ✓' : 'Bekliyor'}</strong>
+                    </span>
+                    <span>
+                      Ses −: <strong>{kernelState.keys.volumeDown.stuckDown ? 'TAKILI!' : kernelState.keys.volumeDown.pressedOk ? 'OK ✓' : 'Bekliyor'}</strong>
+                    </span>
+                    <span>
+                      Güç: <strong>{kernelState.keys.power.stuckDown ? 'TAKILI!' : kernelState.keys.power.pressedOk ? 'OK ✓' : 'Bekliyor'}</strong>
+                    </span>
+                    {kernelState.switches.sPenSupported && (
+                      <span>
+                        S Pen: <strong>{kernelState.switches.sPenToggled ? 'Algılandı ✓' : 'Çıkarıp takın'}</strong>
+                      </span>
+                    )}
+                    {kernelState.switches.lidSupported && (
+                      <span>
+                        Kapak / Hall: <strong>{kernelState.switches.lidToggled ? 'Algılandı ✓' : 'Mıknatıs/Kapak'}</strong>
+                      </span>
+                    )}
+                    {kernelState.switches.headphoneSupported && (
+                      <span>
+                        Kulaklık Jakı: <strong>{kernelState.switches.headphoneToggled ? 'Algılandı ✓' : 'Jak takın'}</strong>
+                      </span>
+                    )}
+                  </div>
+                )}
+                {kernelState.mode === 'ghost_touch' &&
+                  kernelState.ghostTouchVerdict === 'needs_wireless_verify' && (
+                    <div style={{ marginTop: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={busy}
+                        onClick={() => runItemAction('multitouch-edge', 'apk_ghost_touch_test')}
+                      >
+                        <Play size={13} />
+                        <span>Kablosuz (Pilde) 10 sn Doğrula</span>
+                      </button>
+                    </div>
+                  )}
+              </div>
+            )}
+
+            {tele && tele.wirelessGhostTouchVerified === true && (
+              <div
+                className={`forced-feedback ${(tele.wirelessGhostTouchEvents ?? 0) === 0 ? 'fb-ok' : 'fb-warn'}`}
+                style={{ marginTop: 8 }}
+              >
+                {(tele.wirelessGhostTouchEvents ?? 0) === 0
+                  ? 'Kablosuz (pilde) 10 sn doğrulama temiz — hayalet dokunma yok.'
+                  : `Kablosuz (pilde) doğrulamada ${tele.wirelessGhostTouchEvents ?? 1} adet kendiliğinden dokunma doğrulandı!`}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* ---------------- 2. Manual checks ---------------- */}
@@ -399,6 +562,12 @@ const TechnicalDetails: React.FC<{ tele: CompanionApkTelemetry }> = ({ tele }) =
   const rows: Array<[string, string]> = [
     ['İşlemci', `${tele.socModel || '-'} • ${tele.cpuCores || '-'} çekirdek${tele.cpuMaxMhz ? ` • ${tele.cpuMaxMhz} MHz` : ''}`],
     ['Grafik', tele.gpuRenderer || '-'],
+    ...(tele.widevineLevel
+      ? [['Widevine DRM', `${tele.widevineLevel}${tele.widevineSystemId ? ` (ID: ${tele.widevineSystemId})` : ''}`] as [string, string]]
+      : []),
+    ...(typeof tele.userCaCertCount === 'number'
+      ? [['Kullanıcı CA Sertifikası', tele.userCaCertCount > 0 ? `${tele.userCaCertCount} adet kurulu!` : 'Yok (Temiz)'] as [string, string]]
+      : []),
     ['RAM', tele.totalRamMb ? `${(tele.totalRamMb / 1024).toFixed(1)} GB • ${tele.ramBandwidthMbps ?? '-'} MB/s` : '-'],
     ['Depolama hızı', `${tele.storageWriteMbps ?? '-'} MB/s yazma • ${tele.storageReadMbps ?? '-'} MB/s okuma`],
     [

@@ -4,6 +4,7 @@ import {
   DeviceScreenshotResult,
   ForcedActionResult,
   ForcedTestActionType,
+  KernelInputSessionState,
   PackageScanResult,
   SavedInspectionHistoryEntry,
   ToolboxActionType,
@@ -20,6 +21,10 @@ export interface WindowSamCheckApi {
     suggestedFileName: string
   ) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
   scanPackages: () => Promise<PackageScanResult>;
+  startKernelKeyTest?: () => Promise<KernelInputSessionState>;
+  startKernelGhostTouchTest?: () => Promise<KernelInputSessionState>;
+  pollKernelInputTest?: () => Promise<KernelInputSessionState>;
+  stopKernelInputTest?: () => Promise<KernelInputSessionState>;
   openEdevletWindow: (imei?: string) => Promise<{ opened: boolean; copiedImei: string | null }>;
   openExternalUrl: (url: string) => Promise<void>;
   exportReportPdf: (
@@ -112,6 +117,26 @@ export async function scanPhonePackages(): Promise<PackageScanResult> {
     apps: [],
     error: 'Masaüstü ADB köprüsü aktif değil.',
   };
+}
+
+export async function startKernelKeySessionBridge(): Promise<KernelInputSessionState | null> {
+  if (window.samcheck?.startKernelKeyTest) return window.samcheck.startKernelKeyTest();
+  return null;
+}
+
+export async function startKernelGhostTouchBridge(): Promise<KernelInputSessionState | null> {
+  if (window.samcheck?.startKernelGhostTouchTest) return window.samcheck.startKernelGhostTouchTest();
+  return null;
+}
+
+export async function pollKernelInputBridge(): Promise<KernelInputSessionState | null> {
+  if (window.samcheck?.pollKernelInputTest) return window.samcheck.pollKernelInputTest();
+  return null;
+}
+
+export async function stopKernelInputBridge(): Promise<KernelInputSessionState | null> {
+  if (window.samcheck?.stopKernelInputTest) return window.samcheck.stopKernelInputTest();
+  return null;
 }
 
 export async function openIntegratedEdevletWindow(

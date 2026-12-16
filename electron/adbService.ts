@@ -17,6 +17,7 @@ import {
   HardwareAttestationResult,
   ForcedTestActionType,
   InstalledAppInfo,
+  KernelInputSessionState,
   PackageScanResult,
   ScreenOriginalityVerdict,
   ToolboxActionType,
@@ -51,13 +52,21 @@ import {
   UsbConnectionSpeed,
 } from './usbSpeedService';
 import { checkSamsungFotaVersion, extractBootloaderBinaryBit } from './fotaService';
+import {
+  getKernelInputSessionState,
+  idleKernelInputState,
+  parseGeteventDevices,
+  startKernelInputSession,
+  stopKernelInputSession,
+} from './inputEventService';
+import { parsePrivacyAuditOutput } from './privacyAuditService';
 import crypto from 'node:crypto';
 
 const execFileAsync = promisify(execFile);
 
 export const COMPANION_PACKAGE = 'com.samcheck.companion';
 export const COMPANION_ACTIVITY = 'com.samcheck.companion/.MainActivity';
-export const COMPANION_REQUIRED_VERSION = 12;
+export const COMPANION_REQUIRED_VERSION = 13;
 const TELEMETRY_DEVICE_PATH =
   '/sdcard/Android/data/com.samcheck.companion/files/samcheck_telemetry.json';
 
@@ -792,6 +801,8 @@ interface StaticDeviceData {
   rawSensors: string;
   rawStability: string;
   rawUsbSpeedAndMoisture: string;
+  rawSurfaceFlingerAndInput: string;
+  rawPrivacyAudit: string;
   imei1: string | null;
   imei2: string | null;
 }
@@ -826,6 +837,8 @@ async function readStaticDeviceData(serial: string): Promise<StaticDeviceData> {
     rawSlots,
     rawStability,
     rawUsbSpeedAndMoisture,
+    rawSurfaceFlingerAndInput,
+    rawPrivacyAudit,
   ] = await Promise.all([
     runAdbSafe(['-s', serial, 'shell', 'df', '-k', '/data']),
     runAdbSafe(
@@ -870,6 +883,18 @@ async function readStaticDeviceData(serial: string): Promise<StaticDeviceData> {
       'shell',
       'echo "UDC_START"; cat /sys/class/udc/*/current_speed 2>/dev/null || true; echo "USB_START"; dumpsys usb 2>/dev/null | grep -iE "contaminant|isWaterDetected" | head -n 30 || true; echo "WATERLOG_START"; logcat -d -t 400 2>/dev/null | grep -iE "SUPPORT_WATER_PROTECTION_POPUP|WaterProtectionAlertDialog|mBatteryWaterConnector|isWaterDetected" | tail -n 20 || true',
     ]),
+    runAdbSafe([
+      '-s',
+      serial,
+      'shell',
+      'echo "SF_START"; dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES:|OpenGL" | head -n 5 || true; echo "GETEVENT_LP_START"; getevent -lp 2>/dev/null || true',
+    ]),
+    runAdbSafe([
+      '-s',
+      serial,
+      'shell',
+      'echo "ACC=$(settings get secure enabled_accessibility_services 2>/dev/null || true)"; echo "NOTIF=$(settings get secure enabled_notification_listeners 2>/dev/null || true)"; echo "VPN=$(settings get global always_on_vpn_app 2>/dev/null || true)"; echo "ADBWIFI=$(settings get global adb_wifi_enabled 2>/dev/null || true)"; echo "FMM_UNLOCK=$(settings get secure fmm_unlock_recovery 2>/dev/null || true)"; echo "FMM_COMM=$(settings get secure fmm_community_finding 2>/dev/null || true)"; echo "USERS_START"; pm list users 2>/dev/null || true; echo "PKGS_START"; pm list packages -3 -i 2>/dev/null || true; echo "ADMIN_START"; dumpsys device_policy 2>/dev/null | grep -i "ComponentInfo{" | head -n 40 || true',
+    ]),
   ]);
 
   const imei1 = await readImeiCandidates(serial, IMEI1_CALL_VARIANTS);
@@ -891,6 +916,8 @@ async function readStaticDeviceData(serial: string): Promise<StaticDeviceData> {
     rawSensors,
     rawStability,
     rawUsbSpeedAndMoisture,
+    rawSurfaceFlingerAndInput,
+    rawPrivacyAudit,
     imei1,
     imei2,
   };
@@ -1346,6 +1373,7 @@ async function pollConnectedSamsungDeviceInternal(
     tunnelEstablishedSerial = null;
     setActiveTelemetrySerial(null);
     resetApkTelemetry();
+    stopKernelInputSession(true);
     return { status: 'disconnected', availableDevices: [] };
   }
 
@@ -1389,6 +1417,7 @@ async function pollConnectedSamsungDeviceInternal(
   if (activeSerialForTests !== adbSerial) {
     activeSerialForTests = adbSerial;
     setActiveTelemetrySerial(adbSerial);
+    stopKernelInputSession(true);
     tunnelEstablishedSerial = null;
     cachedReportSerial = null;
     cachedReport = null;
@@ -1464,6 +1493,8 @@ async function pollConnectedSamsungDeviceInternal(
       rawSensors,
       rawStability,
       rawUsbSpeedAndMoisture,
+      rawSurfaceFlingerAndInput,
+      rawPrivacyAudit,
       imei1: staticImei1,
       imei2: staticImei2,
     } = st;
@@ -1776,13 +1807,64 @@ async function pollConnectedSamsungDeviceInternal(
     });
 
     const storage = parseDfDataOutput(rawDf);
-    const displayHardware = parseDisplayHardwareForensics({
+    const displayHardwareBase = parseDisplayHardwareForensics({
       modelCode,
       rawDisplay,
       rawTouchVendor,
       rawFingerprint,
       rawCameras,
       rawSensors,
+    });
+
+    // SurfaceFlinger GLES line + getevent -lp touch/switch inventory (TASK-008 / TASK-010)
+    const sfMatch = rawSurfaceFlingerAndInput.match(/SF_START([\s\S]*?)GETEVENT_LP_START/);
+    const geteventLpMatch = rawSurfaceFlingerAndInput.match(/GETEVENT_LP_START([\s\S]*)$/);
+    const gpuGlesLine =
+      (sfMatch ? sfMatch[1] : '')
+        .split('\n')
+        .map((l) => l.trim())
+        .find((l) => /GLES:|OpenGL/i.test(l)) || null;
+    const inputInv = parseGeteventDevices(geteventLpMatch ? geteventLpMatch[1] : '');
+    const displayHardware: DeviceDisplayHardware = {
+      ...displayHardwareBase,
+      gpuGlesLine,
+      kernelTouchControllerName: inputInv.touchControllerName,
+      kernelMaxTouchSlots: inputInv.maxTouchSlots,
+      hasSPenSwitch: inputInv.hasSPenSwitch,
+      hasLidSwitch: inputInv.hasLidSwitch,
+      hasHeadphoneSwitch: inputInv.hasHeadphoneSwitch,
+    };
+
+    // Privacy / Stalkerware / Samsung Find audit (TASK-011)
+    const privacyHeadMatch = rawPrivacyAudit.match(/^([\s\S]*?)USERS_START/);
+    const usersMatch = rawPrivacyAudit.match(/USERS_START([\s\S]*?)PKGS_START/);
+    const pkgsMatch = rawPrivacyAudit.match(/PKGS_START([\s\S]*?)ADMIN_START/);
+    const adminMatch = rawPrivacyAudit.match(/ADMIN_START([\s\S]*)$/);
+    let rawAccessibility = '';
+    let rawNotificationListeners = '';
+    let rawAlwaysOnVpn = '';
+    let rawAdbWifi = '';
+    let rawFmmUnlock = '';
+    let rawFmmCommunity = '';
+    for (const line of (privacyHeadMatch ? privacyHeadMatch[1] : '').split('\n')) {
+      const t = line.trim();
+      if (t.startsWith('ACC=')) rawAccessibility = t.slice(4);
+      else if (t.startsWith('NOTIF=')) rawNotificationListeners = t.slice(6);
+      else if (t.startsWith('VPN=')) rawAlwaysOnVpn = t.slice(4);
+      else if (t.startsWith('ADBWIFI=')) rawAdbWifi = t.slice(8);
+      else if (t.startsWith('FMM_UNLOCK=')) rawFmmUnlock = t.slice(11);
+      else if (t.startsWith('FMM_COMM=')) rawFmmCommunity = t.slice(9);
+    }
+    const privacyAudit = parsePrivacyAuditOutput({
+      rawAccessibility,
+      rawNotificationListeners,
+      rawDevicePolicy: adminMatch ? adminMatch[1] : '',
+      rawAlwaysOnVpn,
+      rawUsers: usersMatch ? usersMatch[1] : '',
+      rawThirdPartyInstallers: pkgsMatch ? pkgsMatch[1] : '',
+      rawAdbWifi,
+      rawFmmUnlock,
+      rawFmmCommunity,
     });
 
     const report = buildInspectionReport({
@@ -1868,6 +1950,7 @@ async function pollConnectedSamsungDeviceInternal(
       connectivity,
       accounts,
       stability,
+      privacyAudit,
     });
 
     // Wi-Fi antenna test needs ~10 s and briefly toggles Wi-Fi: run it once per phone in background
@@ -2078,6 +2161,16 @@ export async function runForcedHardwareTest(
       };
     }
 
+    if (action === 'apk_ghost_touch_test') {
+      await launchApkWithTab(serial, 'ghost_touch');
+      return {
+        ok: true,
+        companionInstalled: true,
+        message:
+          'Telefonda kablosuz hayalet dokunma doğrulaması açıldı: USB kablosunu çıkarın ve 10 saniye boyunca ekrana hiç dokunmayın; bittiğinde kabloyu tekrar takın.',
+      };
+    }
+
     if (action === 'open_factory_dialer') {
       await runAdb([
         '-s',
@@ -2269,4 +2362,49 @@ export async function runToolboxAction(action: ToolboxActionType): Promise<Force
       message: err instanceof Error ? `Komut çalıştırılamadı: ${err.message}` : 'İşlem başarısız.',
     };
   }
+}
+
+export async function startKernelKeyTest(): Promise<KernelInputSessionState> {
+  const serial = activeSerialForTests;
+  if (!serial) {
+    return {
+      ...idleKernelInputState(),
+      mode: 'keys',
+      completed: true,
+      message: 'Çekirdek tuş testi için USB ile gerçek bir telefon bağlı olmalıdır.',
+    };
+  }
+  return startKernelInputSession({
+    adbBin: resolveAdbExecutable(),
+    serial,
+    mode: 'keys',
+    durationMs: 25_000,
+  });
+}
+
+export async function startKernelGhostTouchTest(): Promise<KernelInputSessionState> {
+  const serial = activeSerialForTests;
+  if (!serial) {
+    return {
+      ...idleKernelInputState(),
+      mode: 'ghost_touch',
+      completed: true,
+      ghostTouchVerdict: 'error',
+      message: '15 sn temassız dokunmatik taraması için USB ile gerçek bir telefon bağlı olmalıdır.',
+    };
+  }
+  return startKernelInputSession({
+    adbBin: resolveAdbExecutable(),
+    serial,
+    mode: 'ghost_touch',
+    durationMs: 15_000,
+  });
+}
+
+export function pollKernelInputTest(): KernelInputSessionState {
+  return getKernelInputSessionState(activeSerialForTests);
+}
+
+export function stopKernelInputTest(): KernelInputSessionState {
+  return stopKernelInputSession(false);
 }

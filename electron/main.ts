@@ -5,9 +5,13 @@ import crypto from 'node:crypto';
 import {
   captureDeviceScreenshot,
   pollConnectedSamsungDevice,
+  pollKernelInputTest,
   runForcedHardwareTest,
   runToolboxAction,
   scanInstalledPackages,
+  startKernelGhostTouchTest,
+  startKernelKeyTest,
+  stopKernelInputTest,
 } from './adbService';
 import { ForcedTestActionType, ToolboxActionType } from '../src/shared/types';
 import { classifyBtkResultText, EDEVLET_IMEI_URL } from '../src/shared/riskEngine';
@@ -128,6 +132,22 @@ ipcMain.handle('samcheck:capture-screenshot', async () => {
 
 ipcMain.handle('samcheck:scan-packages', async () => {
   return scanInstalledPackages();
+});
+
+ipcMain.handle('samcheck:start-kernel-keys', async () => {
+  return startKernelKeyTest();
+});
+
+ipcMain.handle('samcheck:start-ghost-touch', async () => {
+  return startKernelGhostTouchTest();
+});
+
+ipcMain.handle('samcheck:poll-kernel-input', async () => {
+  return pollKernelInputTest();
+});
+
+ipcMain.handle('samcheck:stop-kernel-input', async () => {
+  return stopKernelInputTest();
 });
 
 ipcMain.handle(
@@ -396,7 +416,12 @@ app.whenReady().then(() => {
   });
 });
 
+app.on('before-quit', () => {
+  stopKernelInputTest();
+});
+
 app.on('window-all-closed', () => {
+  stopKernelInputTest();
   if (process.platform !== 'darwin') {
     app.quit();
   }

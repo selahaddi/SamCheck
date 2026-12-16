@@ -277,6 +277,31 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
                 </dd>
               </div>
             )}
+            {(report.privacyAudit || (apkTelemetry && typeof apkTelemetry.userCaCertCount === 'number')) && (
+              <div>
+                <dt>Gizlilik, Casus Yazılım &amp; CA</dt>
+                <dd
+                  className={
+                    (report.privacyAudit?.stalkerwareMatches.length ?? 0) > 0 ||
+                    (apkTelemetry?.userCaCertCount ?? 0) > 0 ||
+                    report.findings.some(
+                      (f) => f.id === 'privacy-suspicious-access' || f.id === 'samsung-find-remote-unlock'
+                    )
+                      ? 'r-bad'
+                      : 'r-good'
+                  }
+                >
+                  {(report.privacyAudit?.stalkerwareMatches.length ?? 0) > 0
+                    ? `CASUS YAZILIM TESPİTİ (${report.privacyAudit!.stalkerwareMatches.length})`
+                    : (apkTelemetry?.userCaCertCount ?? 0) > 0
+                    ? `${apkTelemetry!.userCaCertCount} Kullanıcı CA Sertifikası Kurulu!`
+                    : report.findings.some((f) => f.id === 'privacy-suspicious-access')
+                    ? 'Şüpheli Erişim / Yönetici / VPN Mevcut'
+                    : 'Casus yazılım ve kullanıcı CA sertifikası yok'}
+                  {apkTelemetry?.widevineLevel ? ` • Widevine ${apkTelemetry.widevineLevel}` : ''}
+                </dd>
+              </div>
+            )}
           </dl>
         </section>
 
@@ -418,8 +443,10 @@ export const ReportSheet: React.FC<ReportSheetProps> = ({
             <div>
               <dt>Dokunmatik Çipi &amp; Kamera</dt>
               <dd>
-                {dh.touchIcVendor || 'Standart IC'} •{' '}
+                {dh.touchIcVendor || dh.kernelTouchControllerName || 'Standart IC'}
+                {dh.kernelMaxTouchSlots ? ` (${dh.kernelMaxTouchSlots} parmak)` : ''} •{' '}
                 {dh.activeCameraCount !== null ? `${dh.activeCameraCount} Kamera` : '-'}
+                {dh.gpuGlesLine ? ` • ${dh.gpuGlesLine}` : ''}
               </dd>
             </div>
             {apkTelemetry && (

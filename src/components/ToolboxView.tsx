@@ -389,6 +389,48 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
               )}
             </div>
           )}
+
+          {report.privacyAudit && (
+            <div className="pkg-result-area" style={{ marginTop: 12 }}>
+              <div
+                className={`forced-feedback ${
+                  report.privacyAudit.stalkerwareMatches.length > 0 ||
+                  report.privacyAudit.suspiciousAccessibilityServices.length > 0 ||
+                  report.privacyAudit.suspiciousNotificationListeners.length > 0 ||
+                  report.privacyAudit.suspiciousDeviceAdmins.length > 0 ||
+                  Boolean(report.privacyAudit.alwaysOnVpnApp) ||
+                  report.privacyAudit.wirelessAdbEnabled ||
+                  report.privacyAudit.fmmUnlockRecovery === true
+                    ? 'fb-warn'
+                    : 'fb-ok'
+                }`}
+              >
+                <strong>Otomatik Gizlilik &amp; Casus Yazılım Denetimi:</strong>{' '}
+                {report.privacyAudit.stalkerwareMatches.length > 0
+                  ? `${report.privacyAudit.stalkerwareMatches.length} bilinen takip/casus yazılım tespit edildi!`
+                  : report.privacyAudit.suspiciousAccessibilityServices.length +
+                      report.privacyAudit.suspiciousNotificationListeners.length +
+                      report.privacyAudit.suspiciousDeviceAdmins.length >
+                    0
+                  ? `${
+                      report.privacyAudit.suspiciousAccessibilityServices.length +
+                      report.privacyAudit.suspiciousNotificationListeners.length +
+                      report.privacyAudit.suspiciousDeviceAdmins.length
+                    } şüpheli erişilebilirlik / bildirim / cihaz yöneticisi izni bulundu.`
+                  : 'Şüpheli takip uygulaması veya yetkili erişim iznine rastlanmadı.'}
+                {report.privacyAudit.wirelessAdbEnabled ? ' • Kablosuz ADB AÇIK!' : ''}
+                {report.privacyAudit.fmmUnlockRecovery === true
+                  ? ' • Samsung Find Uzaktan Kilit Açma AÇIK!'
+                  : ''}
+                {report.privacyAudit.secondaryUsers.length > 0
+                  ? ` • ${report.privacyAudit.secondaryUsers.length} ek kullanıcı/iş profili mevcut.`
+                  : ''}
+                {report.privacyAudit.sideloadedPackages.length > 0
+                  ? ` • ${report.privacyAudit.sideloadedPackages.length} mağaza dışı (APK) uygulama.`
+                  : ''}
+              </div>
+            </div>
+          )}
         </section>
       </div>
 
